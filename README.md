@@ -6,7 +6,7 @@ A self-hosted S3 gateway for Google Drive.
 
 Point CubeCoders AMP and Coolify at a private S3 endpoint. Keep ordinary, downloadable backup files in a personal Google Drive account. If the gateway disappears, verified files remain directly usable.
 
-**Project status · Implementation and release hardening complete. Live acceptance pending.** Automated unit, integration, cross-SDK, security, fault-injection, updater rollback, mocked installer checksum, and local Chromium browser checks pass. Live Proxmox VE, personal Google Drive OAuth, AMP, Coolify, and 50 GB soak validation remain `PENDING` — see [TESTING.md](TESTING.md). Keep your existing backups until live acceptance completes.
+**Project status · Implementation and release hardening complete. Partial PVE 9.3.1 bootstrap passed; live acceptance still pending.** Automated unit, integration, cross-SDK, security, fault-injection, updater rollback, mocked installer checksum/`lost+found` regression, and local Chromium browser checks pass. On PVE 9.3.1 (`6d90f83`, unprivileged Debian 12 LXC, separate `local-lvm` cache), advanced dry-run, creation, staged SHA-256 verification via `file://`, service startup as `havnbyte` (after fixing non-recursive `chown`), `/healthz`/`/readyz` `200`, unsigned S3 `403`, and setup step 1 passed. Full upstream installer re-run, LAN TLS, ownership claim, personal Google Drive OAuth, AMP, Coolify, fresh-guest rebuild, and 50 GB soak remain `PENDING` — see [TESTING.md](TESTING.md). Keep your existing backups until live acceptance completes.
 
 ## Next steps
 

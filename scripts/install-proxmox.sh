@@ -151,7 +151,7 @@ echo "  Version:       ${VERSION}"
 if [[ "$ALLOW_UNVERIFIED" -eq 1 ]]; then
   echo "  Checksum:      SKIPPED (--allow-unverified)"
 else
-  echo "  Checksum:      SHA256SUMS verified"
+  echo "  Checksum:      verify against SHA256SUMS on install"
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -217,7 +217,7 @@ apt-get update -qq
 apt-get install -y -qq ca-certificates curl coreutils >/dev/null
 id -u havnbyte >/dev/null 2>&1 || useradd --system --home /var/lib/havnbyte --shell /usr/sbin/nologin havnbyte
 mkdir -p /var/lib/havnbyte /var/cache/havnbyte
-chown -R havnbyte:havnbyte /var/lib/havnbyte /var/cache/havnbyte
+chown havnbyte:havnbyte /var/lib/havnbyte /var/cache/havnbyte
 chmod 0700 /var/lib/havnbyte /var/cache/havnbyte
 
 TMP_DIR="$(mktemp -d)"

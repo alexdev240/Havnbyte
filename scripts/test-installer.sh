@@ -78,9 +78,31 @@ exit 0
 EOF
 
 # Mock side-effecting system commands used inside provisioning script.
-for noop in apt-get id useradd chown systemctl; do
+for noop in apt-get id useradd systemctl; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/${noop}"
 done
+cat > "$TMP/bin/chown" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+recursive=0
+args=()
+for arg in "$@"; do
+  case "$arg" in
+    -R|--recursive) recursive=1 ;;
+    -*) ;;
+    *) args+=("$arg") ;;
+  esac
+done
+if [[ "${#args[@]}" -gt 1 ]]; then
+  for p in "${args[@]:1}"; do
+    if [[ "$recursive" -eq 1 && -d "${p}/lost+found" ]]; then
+      echo "chown: cannot read directory '${p}/lost+found': Permission denied" >&2
+      exit 1
+    fi
+  done
+fi
+exit 0
+EOF
 cat > "$TMP/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 url=""
@@ -106,7 +128,11 @@ out="$(bash "$INSTALLER" --default --dry-run)"
 echo "$out" | grep -q "CT ID:         205"
 echo "$out" | grep -q "2 cores, 1024 MB RAM"
 echo "$out" | grep -q "Cache volume:  100 GB"
-echo "$out" | grep -q "SHA256SUMS verified"
+echo "$out" | grep -q "verify against SHA256SUMS on install"
+if echo "$out" | grep -q "SHA256SUMS verified"; then
+  echo "FAIL: dry-run output must not claim checksums are already verified" >&2
+  exit 1
+fi
 
 echo "==> Test 2: advanced dry-run respects flags"
 out="$(bash "$INSTALLER" --advanced --ctid 301 --hostname hb-nas --cores 4 --memory 2048 --root-size 16 --cache-size 250 --bridge vmbr1 --vlan 20 --ip 192.168.20.50/24,gw=192.168.20.1 --onboot 0 --dry-run)"
@@ -127,12 +153,14 @@ if MOCK_FREE_KB=1048576 bash "$INSTALLER" --default --dry-run >/dev/null 2>&1; t
   exit 1
 fi
 
-echo "==> Test 5: mocked install verifies valid SHA256SUMS and installs binary"
+echo "==> Test 5: mocked install handles lost+found, verifies valid SHA256SUMS, and installs binary"
+mkdir -p "$TMP/mock-root/var/cache/havnbyte/lost+found"
 MOCK_RUN_PROVISION=1 bash "$INSTALLER" --default \
   --binary-url "file://${TMP}/mock-release/havnbyte-linux-amd64" \
   --checksums-url "file://${TMP}/mock-release/SHA256SUMS" >/dev/null
 test -x "$TMP/mock-root/usr/local/bin/havnbyte"
 test -f "$TMP/mock-root/etc/systemd/system/havnbyte.service"
+test -d "$TMP/mock-root/var/cache/havnbyte/lost+found"
 
 echo "==> Test 6: mocked install rejects tampered binary failing SHA256SUMS"
 rm -f "$TMP/mock-root/usr/local/bin/havnbyte"
@@ -144,5 +172,11 @@ if MOCK_RUN_PROVISION=1 bash "$INSTALLER" --default \
   exit 1
 fi
 test ! -e "$TMP/mock-root/usr/local/bin/havnbyte"
+
+echo "==> Test 7: regression guard rejects recursive chown over ext4 lost+found"
+if "$TMP/bin/chown" -R havnbyte:havnbyte "$TMP/mock-root/var/cache/havnbyte" >/dev/null 2>&1; then
+  echo "FAIL: mock chown should reject recursive traversal of lost+found" >&2
+  exit 1
+fi
 
 echo "==> All installer mock & checksum tests passed"

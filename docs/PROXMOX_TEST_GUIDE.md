@@ -53,7 +53,7 @@ bash scripts/install-proxmox.sh --advanced \
   --dry-run
 ```
 
-*Expected:* Prints planned CT ID `990`, compute (`2 cores, 1024 MB RAM`), separate cache volume (`100 GB -> /var/cache/havnbyte`), `Checksum: SHA256SUMS verified`, and exits `0` with `Dry run complete — no changes made.`
+*Expected:* Prints planned CT ID `990`, compute (`2 cores, 1024 MB RAM`), separate cache volume (`100 GB -> /var/cache/havnbyte`), `Checksum: verify against SHA256SUMS on install`, and exits `0` with `Dry run complete — no changes made.`
 
 ### 3.2 Run negative safety checks (optional, read-only)
 ```sh
