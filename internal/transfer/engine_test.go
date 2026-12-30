@@ -229,6 +229,22 @@ func TestResumableDropDigestFaultAndReadBackFallback(t *testing.T) {
 		t.Fatalf("PutObject ambig: %v", err)
 	}
 	waitVerified(t, env, "ambig.zip")
+	// Wait until ambig.zip's background job finishes SyncRecoveryManifest before injecting next fault.
+	jobDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(jobDeadline) {
+		active, _ := env.db.ListJobs(ctx, true, 10)
+		allDone := true
+		for _, j := range active {
+			if j.ObjectKey == "ambig.zip" && j.State != types.JobCompleted {
+				allDone = false
+				break
+			}
+		}
+		if allDone {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	// +2 accounts for object + manifest (not duplicate object).
 	if env.drvSrv.FileCount(false)-beforeCount > 2 {
 		t.Fatalf("ambiguous final response created duplicate Drive files: before=%d after=%d", beforeCount, env.drvSrv.FileCount(false))
@@ -241,15 +257,23 @@ func TestResumableDropDigestFaultAndReadBackFallback(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutObject corrupt: %v", err)
 	}
-	time.Sleep(400 * time.Millisecond)
-	incs, _ := env.db.ListIncidents(ctx, true, 10)
 	foundChecksumInc := false
-	for _, inc := range incs {
-		if inc.Category == "integrity" {
-			foundChecksumInc = true
+	incDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(incDeadline) {
+		incs, _ := env.db.ListIncidents(ctx, true, 10)
+		for _, inc := range incs {
+			if inc.Category == "integrity" {
+				foundChecksumInc = true
+				break
+			}
 		}
+		if foundChecksumInc {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
 	}
 	if !foundChecksumInc {
+		incs, _ := env.db.ListIncidents(ctx, true, 10)
 		t.Fatalf("expected integrity incident on corrupt remote digest, got %+v", incs)
 	}
 }
