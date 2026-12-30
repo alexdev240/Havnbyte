@@ -10,7 +10,7 @@ A row passes only with recorded results. Automated/simulated passes are clearly 
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Code & Static Builds | **PASS (automated)** | `gofmt`, `go vet`, `tsc --noEmit`, `eslint` (0 errors/warnings), `vitest` (2/2), `vite build`, static binaries for `windows/amd64`, `linux/amd64`, `linux/arm64`. CI run `52854506841` (`373c8a6`) passed `Web`, `-race`, `CGO_ENABLED=0`, cross-builds, `govulncheck@v1.11.0`, and 6-test `scripts/test-installer.sh`. |
+| Code & Static Builds | **PASS (automated)** | `gofmt`, `go vet`, `tsc --noEmit`, `eslint` (0 errors/warnings), `vitest` (2/2), `vite build`, static binaries for `windows/amd64`, `linux/amd64`, `linux/arm64`. CI run `52858671152` (`5053535`) passed `Web`, `-race`, `CGO_ENABLED=0`, cross-builds, `govulncheck@v1.11.0`, and 7-test `scripts/test-installer.sh`. |
 | S3 Protocol | **PASS (automated)** | `internal/s3gw/eval_test.go`: `aws-sdk-go-v2/service/s3 v1.119.6` & `minio-go/v7 v7.4.1` round-trips (ListBuckets, PutObject with spaces, GetObject, Range, Multipart, PresignGetObject, per-bucket grant denial). AWS CLI live test: `PENDING`. |
 | Failure Injection | **PASS (simulated)** | `internal/drive/google/client_test.go` & `internal/transfer/engine_test.go`: mid-chunk drop w/ partial accept & offset probe, 429 + `Retry-After`, 503, ambiguous final response without duplicate file, crash/restart mid-upload resume. |
 | Acknowledgement Modes | **PASS (simulated)** | `TestRemoteAndLocalAckVerticalSlice` & `TestCrashRestartResumeQuotaLeasesAndRetention`: remote mode blocks/fails on Drive outage (never early 200); local mode persists durably, serves immediately (including multipart), promotes to `verified` on recovery. |
