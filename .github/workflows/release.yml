@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag (e.g. v0.1.0)'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-release:
+    name: Build reproducible Linux artifacts & draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      DISPATCH_TAG: ${{ github.event.inputs.tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web assets
+        working-directory: web
+        run: npm ci && npm run check
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go tests (race & CGO disabled)
+        run: |
+          CGO_ENABLED=1 go test -race -count=1 ./cmd/... ./internal/... ./web
+          CGO_ENABLED=0 go test -count=1 ./cmd/... ./internal/... ./web
+
+      - name: Test Proxmox installer (mocked host CLI)
+        run: bash scripts/test-installer.sh
+
+      - name: Build reproducible linux/amd64 and linux/arm64 binaries
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${DISPATCH_TAG}"
+          fi
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/alexdev240/havnbyte/internal/version.Version=${VER} -X github.com/alexdev240/havnbyte/internal/version.BuildCommit=${GITHUB_SHA::7}"
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/havnbyte-linux-amd64 ./cmd/havnbyte
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/havnbyte-linux-arm64 ./cmd/havnbyte
+          cp scripts/install-proxmox.sh dist/install-proxmox.sh
+          (cd dist && sha256sum havnbyte-linux-amd64 havnbyte-linux-arm64 install-proxmox.sh > SHA256SUMS)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${DISPATCH_TAG}"
+          fi
+          gh release create "$VER" dist/* --draft --generate-notes --title "Havnbyte ${VER}"

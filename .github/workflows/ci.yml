@@ -94,3 +94,6 @@ jobs:
 
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./cmd/... ./internal/... ./web
+
+      - name: Test Proxmox installer (mocked host CLI)
+        run: bash scripts/test-installer.sh

@@ -72,6 +72,9 @@ type RetentionPreview struct {
 
 // SyncRecoveryManifest writes a bounded JSON recovery manifest inside the managed Drive root.
 func (e *Engine) SyncRecoveryManifest(ctx context.Context) error {
+	e.manifestMu.Lock()
+	defer e.manifestMu.Unlock()
+
 	drv := e.getDrive()
 	if drv == nil {
 		return types.ErrDriveAuth

@@ -220,7 +220,7 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 		probe, pErr := drv.ProbeUploadOffset(ctx, savedURI, totalSize)
 		if pErr == nil {
 			if probe.Completed && probe.File != nil {
-				return e.verifyAndPublish(ctx, drv, b, gen, probe.File, parentID, isMultipart, parts)
+				return e.verifyAndPublish(ctx, job.ID, drv, b, gen, probe.File, parentID, isMultipart, job.UploadID, parts)
 			}
 			sessionURI = savedURI
 			offset = probe.Committed
@@ -254,7 +254,7 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 		if res.File == nil {
 			return fmt.Errorf("%w: empty upload did not return Drive file metadata", types.ErrDriveUnavailable)
 		}
-		return e.verifyAndPublish(ctx, drv, b, gen, res.File, parentID, isMultipart, parts)
+		return e.verifyAndPublish(ctx, job.ID, drv, b, gen, res.File, parentID, isMultipart, job.UploadID, parts)
 	}
 
 	// Stream chunks sequentially to Drive.
@@ -280,7 +280,7 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 				if probe, pErr := drv.ProbeUploadOffset(ctx, sessionURI, totalSize); pErr == nil {
 					if probe.Completed && probe.File != nil {
 						completedFile = probe.File
-						break
+						break // Proceed directly to verifyAndPublish instead of failing!
 					}
 					if probe.Committed > offset {
 						offset = probe.Committed
@@ -288,7 +288,10 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 					}
 				}
 			}
-			return upErr
+			if completedFile == nil {
+				return upErr
+			}
+			break
 		}
 
 		if res.Completed && res.File != nil {
@@ -303,6 +306,7 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 		}
 		job.BytesDone = offset
 		_ = e.db.SaveResumableSession(ctx, e.kr, job.ID, sessionURI, gen.SHA256Hex, totalSize, offset)
+		_ = e.db.RenewJobLease(ctx, job.ID, e.nowFn().Unix(), 120, offset)
 
 		elapsed := e.nowFn().Sub(startTime).Seconds()
 		rate := int64(0)
@@ -322,22 +326,25 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 	if completedFile == nil {
 		return fmt.Errorf("%w: Drive upload ended without file metadata", types.ErrDriveUnavailable)
 	}
-	return e.verifyAndPublish(ctx, drv, b, gen, completedFile, parentID, isMultipart, parts)
+	return e.verifyAndPublish(ctx, job.ID, drv, b, gen, completedFile, parentID, isMultipart, job.UploadID, parts)
 }
 
 func (e *Engine) verifyAndPublish(
 	ctx context.Context,
+	jobID string,
 	drv drive.Adapter,
 	b *types.Bucket,
 	gen *catalog.GenerationRecord,
 	remote *drive.File,
 	parentID string,
 	isMultipart bool,
+	uploadID string,
 	parts []catalog.MultipartPartRecord,
 ) error {
 	// Size check first.
 	if remote.Size != gen.SizeBytes {
 		_ = drv.TrashFile(ctx, remote.ID)
+		e.db.DeleteResumableSession(ctx, jobID) // Force fresh upload on retry instead of re-probing trashed file.
 		return fmt.Errorf("%w: remote size %d != expected %d", types.ErrChecksumMismatch, remote.Size, gen.SizeBytes)
 	}
 
@@ -357,14 +364,16 @@ func (e *Engine) verifyAndPublish(
 		}
 		if n != gen.SizeBytes {
 			_ = drv.TrashFile(ctx, remote.ID)
+			e.db.DeleteResumableSession(ctx, jobID)
 			return fmt.Errorf("%w: read-back size %d != expected %d", types.ErrChecksumMismatch, n, gen.SizeBytes)
 		}
 		remoteSHA = hex.EncodeToString(h.Sum(nil))
 	}
 
 	if gen.SHA256Hex != "" && remoteSHA != strings.ToLower(gen.SHA256Hex) {
-		// Block publication & eviction! Trash corrupt remote copy, keep local source intact.
+		// Block publication & eviction! Trash corrupt remote copy, reset session, keep local source intact.
 		_ = drv.TrashFile(ctx, remote.ID)
+		e.db.DeleteResumableSession(ctx, jobID)
 		return fmt.Errorf("%w: remote sha256 %s != local %s", types.ErrChecksumMismatch, remoteSHA, gen.SHA256Hex)
 	}
 
@@ -385,11 +394,22 @@ func (e *Engine) verifyAndPublish(
 		_ = e.db.EnqueueTrashJob(ctx, b.ID, gen.Key, supersededDriveID)
 	}
 
-	// If multipart upload finished verifying, release staged part files (they are not cached objects).
-	if isMultipart {
+	// If multipart upload finished verifying, safely release unleased staged part files
+	// and delete multipart_parts BEFORE staged_files to satisfy foreign keys.
+	if isMultipart && len(parts) > 0 {
+		anyLeased := false
 		for _, p := range parts {
-			_ = e.staging.Remove(p.StagedRelPath)
-			_ = e.db.DeleteStagedRecord(ctx, p.StagedFileID)
+			if e.staging.IsLeased(p.StagedRelPath) {
+				anyLeased = true
+				break
+			}
+		}
+		if !anyLeased {
+			if err := e.db.DeleteMultipartPartsAndStaged(ctx, uploadID, parts); err == nil {
+				for _, p := range parts {
+					_ = e.staging.Remove(p.StagedRelPath)
+				}
+			}
 		}
 	}
 

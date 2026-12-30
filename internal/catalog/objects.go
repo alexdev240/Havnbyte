@@ -884,7 +884,9 @@ func (d *DB) ListOpenMultipartUploads(ctx context.Context, bucketID, prefix stri
 	return out, truncated, rows.Err()
 }
 
-func (d *DB) MarkMultipartAborted(ctx context.Context, uploadID string) ([]string, error) {
+// PruneUnselectedMultipartParts deletes uploaded parts that were NOT listed in
+// CompleteMultipartUpload's ordered parts list, returning their staged rel paths for disk removal.
+func (d *DB) PruneUnselectedMultipartParts(ctx context.Context, uploadID string, keepPartNums map[int]bool) ([]string, error) {
 	parts, err := d.ListMultipartParts(ctx, uploadID)
 	if err != nil {
 		return nil, err
@@ -894,13 +896,90 @@ func (d *DB) MarkMultipartAborted(ctx context.Context, uploadID string) ([]strin
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var paths []string
+	var dropPaths []string
 	for _, p := range parts {
-		paths = append(paths, p.StagedRelPath)
-		_, _ = tx.ExecContext(ctx, "DELETE FROM multipart_parts WHERE upload_id = ? AND part_number = ?;", uploadID, p.PartNumber)
-		_, _ = tx.ExecContext(ctx, "DELETE FROM staged_files WHERE id = ?;", p.StagedFileID)
+		if keepPartNums[p.PartNumber] {
+			continue
+		}
+		dropPaths = append(dropPaths, p.StagedRelPath)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM multipart_parts WHERE upload_id = ? AND part_number = ?;", uploadID, p.PartNumber); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM staged_files WHERE id = ?;", p.StagedFileID); err != nil {
+			return nil, err
+		}
 	}
-	_, _ = tx.ExecContext(ctx, "UPDATE multipart_uploads SET state = 'aborted', updated_at = ? WHERE upload_id = ?;", time.Now().Unix(), uploadID)
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return dropPaths, nil
+}
+
+// DeleteMultipartPartsAndStaged deletes multipart_parts rows BEFORE staged_files rows
+// so foreign_keys=ON does not silently leak staged_files rows (and inflate pendingBytes).
+func (d *DB) DeleteMultipartPartsAndStaged(ctx context.Context, uploadID string, parts []MultipartPartRecord) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, p := range parts {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM multipart_parts WHERE upload_id = ? AND part_number = ?;", uploadID, p.PartNumber); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM staged_files WHERE id = ?;", p.StagedFileID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// MarkMultipartAborted aborts an OPEN multipart upload atomically.
+// Refuses to abort completing/completed uploads so pending backup bytes cannot be destroyed.
+func (d *DB) MarkMultipartAborted(ctx context.Context, uploadID string) ([]string, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, "UPDATE multipart_uploads SET state = 'aborted', updated_at = ? WHERE upload_id = ? AND state = 'open';", time.Now().Unix(), uploadID)
+	if err != nil {
+		return nil, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return nil, fmt.Errorf("%w: multipart upload is not open and cannot be aborted", types.ErrConflict)
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT p.part_number, p.staged_file_id, s.rel_path
+		FROM multipart_parts p JOIN staged_files s ON s.id = p.staged_file_id
+		WHERE p.upload_id = ?;
+	`, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	type item struct {
+		num  int
+		sid  string
+		path string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.num, &it.sid, &it.path); err == nil {
+			items = append(items, it)
+		}
+	}
+	_ = rows.Close()
+
+	var paths []string
+	for _, it := range items {
+		paths = append(paths, it.path)
+		_, _ = tx.ExecContext(ctx, "DELETE FROM multipart_parts WHERE upload_id = ? AND part_number = ?;", uploadID, it.num)
+		_, _ = tx.ExecContext(ctx, "DELETE FROM staged_files WHERE id = ?;", it.sid)
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -1027,6 +1106,16 @@ func (d *DB) ClaimNextJob(ctx context.Context, owner string, nowUnix int64, leas
 	return d.GetJob(ctx, id)
 }
 
+// RenewJobLease extends lease_expires_at while a long transfer is actively making progress.
+func (d *DB) RenewJobLease(ctx context.Context, jobID string, nowUnix, leaseSeconds, bytesDone int64) error {
+	_, err := d.sql.ExecContext(ctx, `
+		UPDATE transfer_jobs
+		SET lease_expires_at = ?, bytes_done = ?, updated_at = ?
+		WHERE id = ? AND state IN ('uploading','verifying');
+	`, nowUnix+leaseSeconds, bytesDone, nowUnix, jobID)
+	return err
+}
+
 func (d *DB) UpdateJobState(ctx context.Context, jobID string, state types.JobState, bytesDone int64, nextRetryAt int64, lastErr string) error {
 	now := time.Now().Unix()
 	var compAt sql.NullInt64
@@ -1037,7 +1126,7 @@ func (d *DB) UpdateJobState(ctx context.Context, jobID string, state types.JobSt
 		UPDATE transfer_jobs
 		SET state = ?, bytes_done = ?, next_retry_at = ?, last_error = ?, lease_expires_at = 0,
 			completed_at = COALESCE(?, completed_at), updated_at = ?
-		WHERE id = ?;
+		WHERE id = ? AND state != 'cancelled';
 	`, string(state), bytesDone, nextRetryAt, lastErr, compAt, now, jobID)
 	return err
 }

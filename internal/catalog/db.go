@@ -92,18 +92,25 @@ func (d *DB) QuickCheck(ctx context.Context) error {
 }
 
 // Snapshot creates a transactionally consistent copy of the database (including
-// committed WAL contents) at destPath using VACUUM INTO.
+// committed WAL contents) at destPath using VACUUM INTO to a temp file followed by atomic rename.
 func (d *DB) Snapshot(ctx context.Context, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
 		return fmt.Errorf("catalog: create snapshot dir: %w", err)
 	}
-	_ = os.Remove(destPath)
-	escaped := strings.ReplaceAll(destPath, "'", "''")
+	tmpPath := destPath + ".tmp"
+	_ = os.Remove(tmpPath)
+	escaped := strings.ReplaceAll(tmpPath, "'", "''")
 	if _, err := d.sql.ExecContext(ctx, "VACUUM INTO '"+escaped+"';"); err != nil {
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("catalog: vacuum into snapshot: %w", err)
 	}
-	if err := os.Chmod(destPath, 0o600); err != nil && !os.IsNotExist(err) {
+	if err := os.Chmod(tmpPath, 0o600); err != nil && !os.IsNotExist(err) {
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("catalog: chmod snapshot: %w", err)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("catalog: rename snapshot: %w", err)
 	}
 	return nil
 }

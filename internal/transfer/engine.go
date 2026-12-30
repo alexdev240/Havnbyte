@@ -41,8 +41,6 @@ type Options struct {
 	RootFolderName   string
 	GlobalQuotaBytes int64
 	MaxConcurrency   int
-	UploadLimitBps   atomic.Int64 // dynamic token bucket rate limit (0 = unlimited)
-	DownloadLimitBps atomic.Int64
 	EventSink        EventSink
 	IncidentSink     IncidentSink
 	Clock            func() time.Time
@@ -72,6 +70,7 @@ type Engine struct {
 
 	driveMu      sync.Mutex
 	rootFolderID string
+	manifestMu   sync.Mutex
 
 	wakeCh    chan struct{}
 	waitersMu sync.Mutex
@@ -554,8 +553,15 @@ func (e *Engine) ListObjects(ctx context.Context, in s3gw.ListInput) (*s3gw.List
 	lastKey := ""
 
 	for _, obj := range all {
-		if startAfter != "" && obj.Key <= startAfter {
-			continue
+		if startAfter != "" {
+			if obj.Key <= startAfter {
+				continue
+			}
+			// Fix delimiter pagination: if startAfter was a CommonPrefix ending with delimiter,
+			// skip all objects under that already-emitted prefix to avoid infinite loops.
+			if in.Delimiter != "" && strings.HasSuffix(startAfter, in.Delimiter) && strings.HasPrefix(obj.Key, startAfter) {
+				continue
+			}
 		}
 		if in.Delimiter != "" {
 			rest := strings.TrimPrefix(obj.Key, in.Prefix)
@@ -736,6 +742,10 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 	if err != nil {
 		return nil, err
 	}
+	// Serialize concurrent CompleteMultipartUpload calls per uploadID.
+	unlockMPU := e.lockKey("__mpu__", uploadID)
+	defer unlockMPU()
+
 	u, err := e.db.GetMultipartUpload(ctx, uploadID)
 	if err != nil || u.BucketID != b.ID || u.Key != key {
 		return nil, fmt.Errorf("%w: upload", types.ErrNotFound)
@@ -750,6 +760,9 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 				Metadata: gen.Metadata, State: gen.State,
 			}, nil
 		}
+	}
+	if u.State == "completing" {
+		return nil, fmt.Errorf("%w: multipart upload is already completing", types.ErrConflict)
 	}
 	if u.State != "open" {
 		return nil, fmt.Errorf("%w: upload", types.ErrNotFound)
@@ -770,6 +783,7 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 	// Validate strictly ascending order, ETag match, and compute whole-object SHA-256 + S3 multipart ETag.
 	prev := 0
 	var totalSize int64
+	keepNums := make(map[int]bool, len(parts))
 	etagHasher := md5.New()
 	wholeSHA := sha256.New()
 	buf := make([]byte, staging.StreamBufSize)
@@ -785,6 +799,7 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 		if strings.Trim(reqPart.ETag, `"`) != strings.Trim(sp.ETag, `"`) {
 			return nil, fmt.Errorf("%w: part %d ETag mismatch", types.ErrInvalidInput, reqPart.PartNumber)
 		}
+		keepNums[reqPart.PartNumber] = true
 		totalSize += sp.SizeBytes
 		rawMD5, _ := hex.DecodeString(sp.MD5Hex)
 		etagHasher.Write(rawMD5)
@@ -802,6 +817,13 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 
 	if err := e.checkQuotas(ctx, b, totalSize); err != nil {
 		return nil, err
+	}
+
+	// Prune any unselected uploaded parts so the background worker streams the exact subset.
+	if dropPaths, pErr := e.db.PruneUnselectedMultipartParts(ctx, uploadID, keepNums); pErr == nil {
+		for _, dp := range dropPaths {
+			_ = e.staging.Remove(dp)
+		}
 	}
 
 	multipartETag := fmt.Sprintf("%s-%d", hex.EncodeToString(etagHasher.Sum(nil)), len(parts))
@@ -860,9 +882,15 @@ func (e *Engine) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID
 	if err != nil {
 		return err
 	}
+	unlockMPU := e.lockKey("__mpu__", uploadID)
+	defer unlockMPU()
+
 	u, err := e.db.GetMultipartUpload(ctx, uploadID)
 	if err != nil || u.BucketID != b.ID || u.Key != key {
 		return fmt.Errorf("%w: upload", types.ErrNotFound)
+	}
+	if u.State != "open" {
+		return fmt.Errorf("%w: upload is not open and cannot be aborted", types.ErrConflict)
 	}
 	paths, err := e.db.MarkMultipartAborted(ctx, uploadID)
 	if err != nil {

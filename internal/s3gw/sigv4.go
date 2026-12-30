@@ -278,7 +278,7 @@ func (c *awsChunkedReader) Read(p []byte) (int, error) {
 	if c.done {
 		return 0, io.EOF
 	}
-	line, err := c.br.ReadString('\n')
+	line, err := readBoundedLine(c.br, 4096)
 	if err != nil {
 		c.err = err
 		return 0, err
@@ -301,10 +301,15 @@ func (c *awsChunkedReader) Read(p []byte) (int, error) {
 		return 0, c.err
 	}
 
-	// Stream chunk bytes incrementally if verifying signature; we hash chunk while reading.
-	// S3 chunk sizes are typically 64 KiB; guard against absurd header values.
-	if size > 64*1024*1024 {
-		c.err = errors.New("s3: chunk exceeds 64 MiB safety limit")
+	// Fail closed if chunk verification is required and signature is missing.
+	if c.verify && chunkSig == "" {
+		c.err = ErrBadSignature
+		return 0, c.err
+	}
+
+	// Guard against absurd chunk allocations (bounded memory on 1 GB RAM LXC).
+	if size > 16*1024*1024 {
+		c.err = errors.New("s3: chunk exceeds 16 MiB safety limit")
 		return 0, c.err
 	}
 
@@ -315,14 +320,17 @@ func (c *awsChunkedReader) Read(p []byte) (int, error) {
 			return 0, err
 		}
 	}
-	// Consume trailing CRLF after chunk data.
+	// Consume and validate trailing CRLF after chunk data.
 	crlf := make([]byte, 2)
 	if _, err := io.ReadFull(c.br, crlf); err != nil && err != io.EOF {
 		c.err = err
 		return 0, err
+	} else if err == nil && (crlf[0] != '\r' || crlf[1] != '\n') {
+		c.err = errors.New("s3: malformed aws-chunked CRLF framing")
+		return 0, c.err
 	}
 
-	if c.verify && chunkSig != "" {
+	if c.verify {
 		sum := sha256.Sum256(data)
 		scope := fmt.Sprintf("%s/%s/%s/aws4_request", c.auth.Date, c.auth.Region, c.auth.Service)
 		sts := strings.Join([]string{
@@ -459,6 +467,21 @@ func parseAmzDate(s string) (time.Time, error) {
 func collapseSpaces(s string) string {
 	s = strings.TrimSpace(s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+func readBoundedLine(br *bufio.Reader, maxLen int) (string, error) {
+	var buf []byte
+	for len(buf) < maxLen {
+		frag, isPrefix, err := br.ReadLine()
+		buf = append(buf, frag...)
+		if err != nil {
+			return "", err
+		}
+		if !isPrefix {
+			return string(buf), nil
+		}
+	}
+	return "", errors.New("s3: aws-chunked header line exceeds limit")
 }
 
 func awsPercentEncode(s string) string {

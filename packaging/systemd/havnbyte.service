@@ -1,0 +1,26 @@
+[Unit]
+Description=Havnbyte — Self-hosted S3 gateway for Google Drive
+Documentation=https://github.com/alexdev240/Havnbyte
+After=network-online.target local-fs.target
+Wants=network-online.target
+RequiresMountsFor=/var/cache/havnbyte
+
+[Service]
+Type=simple
+User=havnbyte
+Group=havnbyte
+ExecStart=/usr/local/bin/havnbyte serve --data-dir /var/lib/havnbyte --cache-dir /var/cache/havnbyte --mgmt-addr :8080 --s3-addr :9000
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/havnbyte /var/cache/havnbyte
+CapabilityBoundingSet=
+AmbientCapabilities=
+LimitNOFILE=65536
+MemoryMax=950M
+
+[Install]
+WantedBy=multi-user.target

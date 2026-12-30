@@ -4,43 +4,36 @@
 
 A self-hosted S3 gateway for Google Drive.
 
-Point CubeCoders AMP and Coolify at a private S3 endpoint. Keep ordinary, downloadable backup files in a personal Google Drive account. If the gateway disappears, the verified files should still be usable.
+Point CubeCoders AMP and Coolify at a private S3 endpoint. Keep ordinary, downloadable backup files in a personal Google Drive account. If the gateway disappears, verified files remain directly usable.
 
-**Project status · Design approved, implementation pending.** The screens below are design references with illustrative data. No validated installer is available yet. Keep your existing backups.
+**Project status · Implementation complete (M0–M6 automated checks passing). Live acceptance pending.** Automated unit, integration, cross-SDK, security, fault-injection, updater rollback, and mocked installer checks pass. Live Proxmox VE, personal Google Drive OAuth, AMP, Coolify, and 50 GB soak validation remain `PENDING` — see [TESTING.md](TESTING.md). Keep your existing backups until live acceptance completes.
 
 ![Desktop overview concept](design/overview-dark.png)
 
-## How it will work
+## What is built
 
-1. Create an unprivileged Debian container using a single Proxmox host command. Finish setup in a browser on your LAN.
-2. Connect your Google account, create buckets and issue independent credentials for AMP and Coolify.
-3. Watch pending transfers, checksum verification and missing backup alerts. Restore via S3, the dashboard or directly from Drive.
+- **Single static Go binary** (`linux/amd64` and `linux/arm64`, `CGO_ENABLED=0`) with embedded React 19 / strict TypeScript / Tailwind v4 dashboard and embedded SQLite WAL migrations (`modernc.org/sqlite`, `synchronous=FULL`).
+- **Focused S3 server** (`internal/s3gw`) with constant-time SigV4 (header, presigned URLs, and `aws-chunked` streaming), path-style and optional virtual-hosted-style routing, byte ranges, conditionals, listing (v1/v2), multi-delete, multipart uploads, and per-bucket `read/write/delete` grants.
+- **Durable hybrid transfer engine** (`internal/staging`, `internal/transfer`, `internal/drive`) with UUID staging paths, fsync before ack, remote verification by default, opt-in local acknowledgement, resumable Google Drive v3 chunking with offset probing, SHA-256 verification with streamed read-back fallback, sequential multipart streaming (no second full local file), replacement + generation fencing, trash-only deletes, cache eviction protecting pending/leased data, recovery manifest, fresh-install discovery, missing-file reconciliation, and optional retention.
+- **Security & ownership** (`internal/mgmt`) with one-time claim token, single local admin (Argon2id + sessions + CSRF + rate limit), optional Pocket ID OIDC bound to one `issuer`/`sub`, local ECDSA CA & SAN TLS certificate generator, personal Google OAuth wizard (`drive.file` only) with LAN redirect validation, encrypted config export/import (`.hbe`), and secret redaction.
+- **Operations & distribution** (`internal/ops`, `internal/updater`, `scripts/install-proxmox.sh`) with timezone/DST bandwidth schedules, Discord & SMTP alerts with deduplication, scheduled reports, `/healthz` & `/readyz`, history rollups & growth forecasting, Ed25519-signed updates with automatic SQLite+binary rollback (cloud-outage tolerant), and a Proxmox VE Debian 12 LXC installer.
 
-The default mode waits for remote verification. An optional local acknowledgement mode accepts a window of data loss if the cache disk fails. Havnbyte will show which copies are still local.
-
-![Mobile overview and file browser concepts](design/mobile-light.png)
-
-## Continue development
-
-Clone the project on any computer with Git and open the repository root in your preferred coding app.
+## Local build & verification
 
 ```sh
 git clone https://github.com/alexdev240/Havnbyte.git
 cd Havnbyte
+./scripts/check.sh   # Linux / macOS
+# or on Windows PowerShell:
+powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 ```
 
-**One prompt for Antigravity Desktop, Codex or Claude Code**
-
-> Continue Havnbyte from PROGRESS.md. Follow AGENTS.md and MASTER_PROMPT.md, verify the current branch and work through the remaining milestones.
-
-See [switching computers and agents](docs/HANDOFF.md) for in-progress branches, local prerequisites and clean handoffs.
-
-| For | Read |
+| Documentation | Purpose |
 | --- | --- |
-| Current work and remaining checks | [Progress](PROGRESS.md) · [Roadmap](DEVELOPMENT_ROADMAP.md) |
-| Agent instructions | [Master prompt](MASTER_PROMPT.md) · [Working agreement](AGENTS.md) |
-| Requirements and rationale | [Specification](SPECIFICATION.md) · [Decisions](DECISIONS.md) |
-| Implementation | [Architecture](ARCHITECTURE.md) · [Design system](DESIGN_SYSTEM.md) |
-| Release evidence | [Testing](TESTING.md) |
+| [Progress](PROGRESS.md) · [Roadmap](DEVELOPMENT_ROADMAP.md) | Current status, commits, and next actions |
+| [Setup](docs/SETUP.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) | Proxmox LXC, LAN TLS, Google OAuth, Pocket ID, health probes |
+| [AMP](docs/AMP.md) · [Coolify](docs/COOLIFY.md) · [Compatibility](docs/COMPATIBILITY.md) | Client configuration, addressing style, and library evaluation |
+| [Recovery](docs/RECOVERY.md) · [Updates](docs/UPDATES.md) | Fresh-install discovery, `.hbe` export, signed updates & rollback |
+| [Testing](TESTING.md) · [Decisions](DECISIONS.md) | Automated pass evidence, pending live tests, and design rationale |
 
-MIT licensed. No telemetry or hosted control plane.
+MIT licensed. Zero telemetry, zero analytics, no hosted control plane.
