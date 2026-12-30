@@ -63,6 +63,7 @@ if [[ "$cmd" == "exec" ]]; then
   fi
   if [[ "${1:-}" == "bash" && "${MOCK_RUN_PROVISION:-0}" == "1" ]]; then
     # Run the provisioning script in-place with mocked system commands (no root required).
+    shift # bash
     shift # -euo pipefail
     shift # -s
     shift # --
