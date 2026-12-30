@@ -27,4 +27,11 @@ Antigravity Desktop can use the project folder directly. Codex reads AGENTS.md. 
 
 ## Local setup
 
-Initially only Git and the coding app are needed to read the brief. The first implementation milestone must pin Go, Node and the frontend package manager, commit lockfiles, add portable bootstrap and check commands, then document tested versions here. Keep Linux-specific integration tests runnable on an isolated Linux host. Never copy a live gateway database or credentials to a developer machine for convenience. Authenticate each machine independently.
+Pinned toolchain versions:
+- **Go**: `1.27.5` (`CGO_ENABLED=0` for static builds; `CGO_ENABLED=1 go test -race` runs on Linux CI)
+- **Node.js**: `26.x` (pinned in `.nvmrc`, `engines: >=22.0.0`, committed `web/package-lock.json`)
+- **Single-command local verification**:
+  - Linux/macOS: `./scripts/check.sh` or `make check`
+  - Windows PowerShell: `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1` (uses `npm.cmd` safely)
+
+Keep Linux-specific integration tests runnable on an isolated Linux host. Never copy a live gateway database or credentials to a developer machine for convenience. Authenticate each machine independently.

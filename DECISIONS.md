@@ -21,3 +21,22 @@ The numbers trace the original design choices. Follow SPECIFICATION.md for behav
 - The images illustrate layout. Device theme, real metrics and accessible controls govern the runtime.
 - Prefer the shortest safe path to a verified remote copy. When a client's timeout conflicts with remote acknowledgement, surface the tradeoff. Never switch modes silently.
 - For decisions that need owner review, record the affected requirement, impact, preferred resolution and pending status here. Continue unrelated work.
+
+## Recorded implementation decisions
+
+### D-M0-01 · S3 HTTP server architecture (focused `internal/s3gw` over `versitygw` / `gofakes3`)
+- **Evaluated**: `github.com/versity/versitygw v1.12.0` (`embedgw` / `s3api`), `github.com/johannesboyne/gofakes3`, and a focused stdlib `net/http` S3 server (`internal/s3gw/`).
+- **Evidence**:
+  - `versitygw` requires implementing a 61-method `backend.Backend` interface, pulls heavy unrelated transitive dependencies (Azure Blob SDK, LDAP, Vault, DataDog, NATS, RabbitMQ, Kafka, ScoutFS, Fiber v3/fasthttp, `pkg/xattr`), enforces package-level globals preventing multiple concurrent instances per process, and models IAM via `RootUserConfig` + policy evaluator instead of direct per-bucket `list/read`, `write`, `delete` grants.
+  - `gofakes3` is a test double with documented XML/presigned quirks (such as omitting `<IsTruncated>false</IsTruncated>`).
+  - Our focused `internal/s3gw/` uses Go stdlib `net/http`, `encoding/xml`, and constant-time HMAC-SHA256 SigV4 verification (header, presigned query, and `aws-chunked` streaming decoder), zero package globals, zero extra runtime deps, and enforces exact per-bucket grants on every request. It passed `aws-sdk-go-v2/service/s3 v1.119.6` and `minio-go/v7 v7.4.1` round-trip tests in M0.
+- **Tradeoff**: We own SigV4 canonicalization and S3 XML edge cases directly, mitigated by continuous cross-SDK tests against official AWS SDK v2 and MinIO Go SDK (plus AWS CLI in Linux/live validation).
+
+### D-M0-02 · Pure Go SQLite driver (`modernc.org/sqlite v1.64.0`)
+- **Choice**: `CGO_ENABLED=0` with `modernc.org/sqlite` configured for `WAL`, `synchronous=FULL`, `foreign_keys=ON`, and `busy_timeout=5000`.
+- **Rationale**: Zero-CGO cross-compilation from any OS to `linux/amd64` and `linux/arm64` static binaries, single-writer pool avoiding `SQLITE_BUSY`, and native transactional snapshots via `VACUUM INTO`.
+
+### D-M0-03 · Go toolchain `1.27.5` & frontend stack
+- **Choice**: Go `1.27.5` (`go.mod`), Node `26.x` (`.nvmrc`), React 19, Vite 8, strict TypeScript 6, Tailwind CSS v4, Radix UI primitives (shadcn/ui pattern), local `@fontsource-variable/inter` and `@fontsource/jetbrains-mono`.
+- **Note**: PowerShell 5.1 blocks `.ps1` wrappers; local Windows check script (`scripts/check.ps1`) invokes `npm.cmd`.
+
