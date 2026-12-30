@@ -242,6 +242,7 @@ func (s *Store) WriteStream(kind string, r io.Reader, expectedSize int64, res *R
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	_ = syncDir(filepath.Join(s.root, kind))
 	tmpPath := filepath.Join(s.root, "tmp", id+".uploading")
 	finalRel := filepath.ToSlash(filepath.Join(kind, prefix, id))
 	finalPath := filepath.Join(s.root, kind, prefix, id)
@@ -380,17 +381,17 @@ func (s *Store) IsLeased(relPath string) bool {
 }
 
 // Remove deletes a staged file if it is not currently leased.
+// Holds s.mu across the lease check and unlink to close the TOCTOU race with OpenRead.
 func (s *Store) Remove(relPath string) error {
 	full, err := s.FullPath(relPath)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.leases[relPath] > 0 {
-		s.mu.Unlock()
 		return fmt.Errorf("%w: staged file is actively leased", types.ErrConflict)
 	}
-	s.mu.Unlock()
 	if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

@@ -16,6 +16,7 @@ import { SettingsPage } from '@/pages/SettingsPage';
 export function App() {
   const [setup, setSetup] = useState<SetupStatus | null>(null);
   const [me, setMe] = useState<AuthMe | null>(null);
+  const [inWizard, setInWizard] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [tick, setTick] = useState(0);
   const [bootDone, setBootDone] = useState(false);
@@ -98,14 +99,16 @@ export function App() {
             <p className="mt-2 text-xs text-text-secondary">Unable to reach the Havnbyte backend. Check service health and refresh.</p>
           </div>
         </main>
-      ) : !setup.claimed ? (
+      ) : !setup.claimed || inWizard ? (
         <SetupWizardPage
           setup={setup}
           onClaimed={(auth) => {
+            setInWizard(true);
             setMe(auth);
             setSetup((prev) => (prev ? { ...prev, claimed: true } : prev));
           }}
           onFinished={() => {
+            setInWizard(false);
             void boot();
           }}
         />
@@ -120,8 +123,8 @@ export function App() {
       ) : (
         <BrowserRouter>
           <Layout
-            activeTransferCount={overview?.activeTransfers.length ?? 0}
-            openIncidentCount={overview?.openIncidents.length ?? 0}
+            activeTransferCount={overview?.activeTransfers?.length ?? 0}
+            openIncidentCount={overview?.openIncidents?.length ?? 0}
             status={overview?.status ?? 'unconfigured'}
             onLogout={() => void handleLogout()}
           >

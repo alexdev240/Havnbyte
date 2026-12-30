@@ -200,6 +200,8 @@ func (a *AuthManager) Login(ctx context.Context, username, password, remoteAddr,
 		SELECT id, password_hash, disabled FROM users WHERE username = ?;
 	`, username).Scan(&id, &hash, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
+		// Burn an Argon2id verify to avoid leaking whether a username exists via response timing.
+		_, _ = crypto.VerifyPassword(password, "$argon2id$v=19$m=65536,t=2,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 		a.recordFailure(ip)
 		a.db.RecordAudit(ctx, "anonymous", ip, "auth.login", "user", username, "denied", nil)
 		return nil, errors.New("invalid username or password")

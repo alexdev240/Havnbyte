@@ -89,6 +89,9 @@ func verifyHeaderSigV4(r *http.Request, authHeader string, now time.Time, lookup
 	if err != nil {
 		return nil, ErrMalformedAuth
 	}
+	if dateStr != amzTime.UTC().Format("20060102") {
+		return nil, ErrMalformedAuth
+	}
 	if diff := now.Sub(amzTime); diff > defaultMaxClockSkew || diff < -defaultMaxClockSkew {
 		return nil, ErrExpiredRequest
 	}
@@ -104,6 +107,17 @@ func verifyHeaderSigV4(r *http.Request, authHeader string, now time.Time, lookup
 	}
 
 	signedHeaders := strings.Split(signedHeadersStr, ";")
+	hasHost := false
+	for i, h := range signedHeaders {
+		lh := strings.ToLower(strings.TrimSpace(h))
+		signedHeaders[i] = lh
+		if lh == "host" {
+			hasHost = true
+		}
+	}
+	if !hasHost {
+		return nil, ErrMalformedAuth
+	}
 	sort.Strings(signedHeaders)
 	canonicalReq := buildCanonicalRequest(r, r.URL.Query(), signedHeaders, payloadHash, false)
 	scope := fmt.Sprintf("%s/%s/%s/aws4_request", dateStr, region, service)

@@ -5,8 +5,8 @@ A row passes only with recorded results. Automated/simulated passes are clearly 
 ## Latest automated verification
 
 - **Date:** 2026-12-30
-- **Environment:** Windows amd64 (`go1.27.5`, Node `v26.13.1`, `npm 11.20.0`, `CGO_ENABLED=0`) + GitHub Actions `ubuntu-24.04` (`CGO_ENABLED=1 go test -race`, `govulncheck`, `linux/amd64` + `linux/arm64` static builds)
-- **Command:** `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1` (exit `0`)
+- **Environment:** Windows amd64 (`go1.27.5`, Node `v26.13.1`, `npm 11.20.0`, `CGO_ENABLED=0`, Chrome at `C:\Program Files\Google\Chrome\Application\chrome.exe`) + GitHub Actions `ubuntu-24.04` (`CGO_ENABLED=1 go test -race`, `govulncheck@v1.11.0`, `linux/amd64` + `linux/arm64` static builds)
+- **Commands:** `powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1` (exit `0`) and `node web/scripts/e2e-browser.mjs` (exit `0`)
 
 | Area | Status | Evidence |
 | --- | --- | --- |
@@ -20,9 +20,10 @@ A row passes only with recorded results. Automated/simulated passes are clearly 
 | Recovery & Discovery | **PASS (simulated)** | `TestFreshInstallDiscoveryAndMissingReconciliation`: wipes SQLite DB, dry-run + rebuild from Drive manifest/appProperties, Unicode/nested keys recovered byte-identically, foreign files ignored, auth errors do NOT mark files missing, trashed file detected & restored. |
 | Identity & Redaction | **PASS (automated)** | `internal/mgmt/security_test.go`: unauthenticated 401, claim guard & single-owner lock, CSRF 403, OIDC subject mismatch denial, session expiry, key revocation, invalid export password leaves live DB untouched, TLS local CA + SANs, LAN redirect URI validator, secret redaction. |
 | Operations & Alerting | **PASS (simulated)** | `internal/ops/ops_test.go`: overnight timezone schedule evaluation, Discord webhook test + deduplicated open/resolve alerts, bucket inactivity tracking, growth forecast (`insufficient_history` / `growing`), report preview. |
-| Updater & Rollback | **PASS (simulated)** | `internal/updater/updater_test.go`: Ed25519 signature check, wrong arch & tampered binary/manifest rejection, policy matrix (auto patch / explicit minor / manual major), simulated migration crash rolls back binary + SQLite snapshot, Drive outage does NOT trigger rollback. |
-| Proxmox Installer | **PASS (mocked host)** | `scripts/test-installer.sh`: syntax check, default & advanced dry-run, refuses existing CT ID overwrite, refuses insufficient storage. Real Proxmox VE execution: `PENDING`. |
-| UI (Browser & Themes) | **PASS (unit/build)** | Strict TS + ESLint + Vitest + Vite production build verified. Headless Playwright visual screenshot run on live server: `PENDING` (no browser binary installed in this Windows sandbox). |
+| Updater & Rollback | **PASS (simulated + CLI)** | `internal/updater/updater_test.go` & `internal/updater/integration_test.go`: ephemeral Ed25519 key sign/verify round-trip, `sign-manifest` CLI, wrong arch/tampered binary/downgrade rejection (+ override), lifecycle ordering (`stop -> restart -> health` and rollback `stop -> restart`), binary + SQLite snapshot rollback preserving `queue_marker`, Drive outage does NOT trigger rollback. |
+| Proxmox Installer | **PASS (mocked host)** | `scripts/test-installer.sh` (6 tests): syntax check, default & advanced dry-run, refuses existing CT ID overwrite, refuses insufficient storage, valid `SHA256SUMS` mocked provisioning install, and tampered binary checksum rejection. Real Proxmox VE execution: `PENDING`. |
+| UI (Browser & Themes) | **PASS (local disposable run)** | `node web/scripts/e2e-browser.mjs` using system Chrome (`C:\Program Files\Google\Chrome\Application\chrome.exe`) against a live disposable `bin/havnbyte.exe`: setup wizard (claim -> bucket -> key -> one-time secret), sign out, failed + valid login, all 7 routes at `1440x900` dark/light and `360x800` light (`reducedMotion: 'reduce'`), `/` shortcut focuses `Search files`, zero console/page/HTTP5xx errors, zero horizontal overflow. Caught & fixed wizard unmount, `formatListenURL`, nil-slice JSON in `handleOverview`, and Tailwind v4 `@custom-variant dark` contrast bug. Screenshots in `docs/screenshots/`. |
+| Dependabot (`52847420457`) | **FIXED** | `npm_and_yarn in /web` attempted `typescript` 6.0.3 → 7.1.2, conflicting with `@typescript-eslint` peer `>=4.8.4 <6.1.0` under `--min-release-age=3` (`ETARGET`). Added `ignore` for `typescript` `version-update:semver-major` in `.github/dependabot.yml`. |
 
 ## Live acceptance run (`PENDING` — requires disposable hardware & credentials)
 

@@ -46,15 +46,19 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
     );
   }
 
+  const activeTransfers = overview.activeTransfers ?? [];
+  const openIncidents = overview.openIncidents ?? [];
+  const recentBackups = overview.recentBackups ?? [];
   const drivePct = pct(overview.driveUsedBytes, overview.driveLimitBytes);
   const cachePct = pct(overview.cacheUsedBytes, overview.cacheTotalBytes);
-  const chartData = history.map((h) => ({
+  const safeHistory = history ?? [];
+  const chartData = safeHistory.map((h) => ({
     time: new Date(h.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     uploadMB: Number((h.uploadBps / (1024 * 1024)).toFixed(2)),
     downloadMB: Number((h.downloadBps / (1024 * 1024)).toFixed(2)),
   }));
-  const avgUp = history.length ? history.reduce((a, h) => a + h.uploadBps, 0) / history.length : 0;
-  const avgDown = history.length ? history.reduce((a, h) => a + h.downloadBps, 0) / history.length : 0;
+  const avgUp = safeHistory.length ? safeHistory.reduce((a, h) => a + h.uploadBps, 0) / safeHistory.length : 0;
+  const avgDown = safeHistory.length ? safeHistory.reduce((a, h) => a + h.downloadBps, 0) / safeHistory.length : 0;
 
   return (
     <div className="space-y-6">
@@ -77,15 +81,15 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
         </Card>
       )}
 
-      {overview.openIncidents.length > 0 && (
+      {openIncidents.length > 0 && (
         <Card className="flex flex-wrap items-center justify-between gap-3 border-danger/40 bg-danger-soft p-4">
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-danger" aria-hidden />
             <div>
               <div className="text-sm font-medium text-text-primary">
-                {overview.openIncidents.length} open incident{overview.openIncidents.length > 1 ? 's' : ''}
+                {openIncidents.length} open incident{openIncidents.length > 1 ? 's' : ''}
               </div>
-              <div className="text-xs text-text-secondary">{overview.openIncidents[0]?.title}</div>
+              <div className="text-xs text-text-secondary">{openIncidents[0]?.title}</div>
             </div>
           </div>
           <Link to="/activity"><Button variant="danger" size="sm">Review</Button></Link>
@@ -153,7 +157,7 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
             {overview.verifiedToday} backup{overview.verifiedToday === 1 ? '' : 's'}
           </div>
           <div className="mt-2 text-[11px] text-text-muted">
-            {overview.bucketCount} bucket{overview.bucketCount === 1 ? '' : 's'} · {overview.activeTransfers.length} queued/active
+            {overview.bucketCount} bucket{overview.bucketCount === 1 ? '' : 's'} · {activeTransfers.length} queued/active
           </div>
         </Card>
       </div>
@@ -164,7 +168,7 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
           <div>
             <h2 className="text-sm font-semibold">Transfer speed</h2>
             <p className="sr-only">
-              Historical upload average {formatRate(avgUp)}, download average {formatRate(avgDown)} over {history.length} samples.
+              Historical upload average {formatRate(avgUp)}, download average {formatRate(avgDown)} over {safeHistory.length} samples.
             </p>
           </div>
           <Select
@@ -226,11 +230,11 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
           <h2 className="text-sm font-semibold">Active transfers</h2>
           <Link to="/transfers" className="text-xs text-accent hover:underline">View all</Link>
         </div>
-        {overview.activeTransfers.length === 0 ? (
+        {activeTransfers.length === 0 ? (
           <p className="py-4 text-xs text-text-muted">No active or queued transfers.</p>
         ) : (
           <div className="space-y-3">
-            {overview.activeTransfers.slice(0, 5).map((j) => {
+            {activeTransfers.slice(0, 5).map((j) => {
               const p = pct(j.bytesDone, j.bytesTotal);
               return (
                 <div key={j.id} className="grid grid-cols-1 items-center gap-2 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 sm:grid-cols-12">
@@ -260,11 +264,11 @@ export function OverviewPage({ overview }: { overview: OverviewData | null }) {
           <h2 className="text-sm font-semibold">Recent backups</h2>
           <Link to="/files" className="text-xs text-accent hover:underline">Browse files</Link>
         </div>
-        {overview.recentBackups.length === 0 ? (
+        {recentBackups.length === 0 ? (
           <p className="py-4 text-xs text-text-muted">No backups uploaded yet.</p>
         ) : (
           <div className="divide-y divide-border-subtle">
-            {overview.recentBackups.slice(0, 8).map((o) => (
+            {recentBackups.slice(0, 8).map((o) => (
               <div key={o.generationId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <FileArchive className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />

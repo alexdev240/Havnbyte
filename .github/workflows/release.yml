@@ -21,12 +21,14 @@ jobs:
       contents: write
     env:
       DISPATCH_TAG: ${{ github.event.inputs.tag }}
+      RELEASE_PUBKEY_B64: ${{ vars.HAVNBYTE_RELEASE_PUBLIC_KEY }}
+      RELEASE_SIGNING_KEY_B64: ${{ secrets.HAVNBYTE_RELEASE_SIGNING_KEY }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -37,7 +39,7 @@ jobs:
         run: npm ci && npm run check
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -47,7 +49,7 @@ jobs:
           CGO_ENABLED=1 go test -race -count=1 ./cmd/... ./internal/... ./web
           CGO_ENABLED=0 go test -count=1 ./cmd/... ./internal/... ./web
 
-      - name: Test Proxmox installer (mocked host CLI)
+      - name: Test Proxmox installer (mocked host CLI & checksums)
         run: bash scripts/test-installer.sh
 
       - name: Build reproducible linux/amd64 and linux/arm64 binaries
@@ -58,10 +60,32 @@ jobs:
           fi
           mkdir -p dist
           LDFLAGS="-s -w -X github.com/alexdev240/havnbyte/internal/version.Version=${VER} -X github.com/alexdev240/havnbyte/internal/version.BuildCommit=${GITHUB_SHA::7}"
+          if [ -n "${RELEASE_PUBKEY_B64}" ]; then
+            LDFLAGS="${LDFLAGS} -X github.com/alexdev240/havnbyte/internal/updater.PinnedPublicKeyB64=${RELEASE_PUBKEY_B64}"
+          else
+            echo "::notice::HAVNBYTE_RELEASE_PUBLIC_KEY is not set; binaries built without a compiled-in update trust root."
+          fi
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/havnbyte-linux-amd64 ./cmd/havnbyte
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o dist/havnbyte-linux-arm64 ./cmd/havnbyte
           cp scripts/install-proxmox.sh dist/install-proxmox.sh
-          (cd dist && sha256sum havnbyte-linux-amd64 havnbyte-linux-arm64 install-proxmox.sh > SHA256SUMS)
+
+      - name: Sign release manifests (when HAVNBYTE_RELEASE_SIGNING_KEY is configured)
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            VER="${DISPATCH_TAG}"
+          fi
+          if [ -n "${RELEASE_SIGNING_KEY_B64}" ]; then
+            HAVNBYTE_SIGNING_KEY_B64="${RELEASE_SIGNING_KEY_B64}" go run ./cmd/havnbyte sign-manifest \
+              --binary dist/havnbyte-linux-amd64 --version "$VER" --channel stable \
+              --os linux --arch amd64 --out dist/havnbyte-linux-amd64.manifest.json
+            HAVNBYTE_SIGNING_KEY_B64="${RELEASE_SIGNING_KEY_B64}" go run ./cmd/havnbyte sign-manifest \
+              --binary dist/havnbyte-linux-arm64 --version "$VER" --channel stable \
+              --os linux --arch arm64 --out dist/havnbyte-linux-arm64.manifest.json
+          else
+            echo "::notice::HAVNBYTE_RELEASE_SIGNING_KEY is not set; skipping Ed25519 signed manifest generation."
+          fi
+          (cd dist && sha256sum havnbyte-linux-amd64 havnbyte-linux-arm64 install-proxmox.sh *.manifest.json 2>/dev/null > SHA256SUMS || sha256sum havnbyte-linux-amd64 havnbyte-linux-arm64 install-proxmox.sh > SHA256SUMS)
 
       - name: Publish GitHub Release
         env:

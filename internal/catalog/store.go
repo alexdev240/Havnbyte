@@ -392,6 +392,9 @@ func (d *DB) RevokeAccessKey(ctx context.Context, keyID string) error {
 func (d *DB) RecordAudit(ctx context.Context, actorType, actorID, action, targetType, targetID, result string, detail any) {
 	dj := "{}"
 	if detail != nil {
+		if m, ok := detail.(map[string]any); ok {
+			detail = redactAuditMap(m)
+		}
 		if raw, err := json.Marshal(detail); err == nil {
 			dj = string(raw)
 		}
@@ -400,6 +403,43 @@ func (d *DB) RecordAudit(ctx context.Context, actorType, actorID, action, target
 		INSERT INTO audit_log (ts, actor_type, actor_id, action, target_type, target_id, result, detail_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 	`, time.Now().Unix(), actorType, actorID, action, targetType, targetID, result, dj)
+}
+
+func redactAuditMap(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		lk := ""
+		for _, r := range k {
+			if r >= 'A' && r <= 'Z' {
+				lk += string(r + 32)
+			} else {
+				lk += string(r)
+			}
+		}
+		if containsAny(lk, "secret", "password", "token", "authorization", "sessionuri", "session_uri", "upload_url", "webhook", "credential", "cookie", "csrf", "privatekey", "private_key") {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		if nested, ok := v.(map[string]any); ok {
+			out[k] = redactAuditMap(nested)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func containsAny(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if len(sub) > 0 && len(s) >= len(sub) {
+			for i := 0; i <= len(s)-len(sub); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // ListAudit returns recent audit events with optional filtering.

@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -56,6 +58,11 @@ func main() {
 			slog.Error("updater failed", "err", err)
 			os.Exit(1)
 		}
+	case "sign-manifest":
+		if err := runSignManifest(os.Args[2:]); err != nil {
+			slog.Error("sign-manifest failed", "err", err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Printf("havnbyte %s (%s/%s, commit %s)\n", version.Version, runtime.GOOS, runtime.GOARCH, version.BuildCommit)
 	default:
@@ -66,7 +73,7 @@ func main() {
 			}
 			return
 		}
-		fmt.Fprintf(os.Stderr, "usage: havnbyte [serve|reset-password|updater|version] [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: havnbyte [serve|reset-password|updater|sign-manifest|version] [flags]\n")
 		os.Exit(2)
 	}
 }
@@ -163,7 +170,7 @@ func runServe(args []string) error {
 		if tlsEnabled {
 			scheme = "https"
 		}
-		advertisedS3 = fmt.Sprintf("%s://localhost%s", scheme, *s3Addr)
+		advertisedS3 = formatListenURL(scheme, *s3Addr)
 	}
 
 	auth := mgmt.NewAuthManager(db, *dataDir, tlsEnabled, time.Now)
@@ -172,7 +179,7 @@ func runServe(args []string) error {
 		if tlsEnabled {
 			scheme = "https"
 		}
-		slog.Info(mgmt.FormatSetupClaimHint(fmt.Sprintf("%s://localhost%s", scheme, *mgmtAddr), claimTok))
+		slog.Info(mgmt.FormatSetupClaimHint(formatListenURL(scheme, *mgmtAddr), claimTok))
 	}
 
 	uiHandler, err := web.Handler()
@@ -276,21 +283,80 @@ func runResetPassword(args []string) error {
 	return nil
 }
 
+func runSignManifest(args []string) error {
+	fs := flag.NewFlagSet("sign-manifest", flag.ContinueOnError)
+	binPath := fs.String("binary", "", "path to release binary")
+	ver := fs.String("version", "", "release semver version (e.g. v1.0.0)")
+	channel := fs.String("channel", "stable", "release channel (stable or preview)")
+	goos := fs.String("os", runtime.GOOS, "target OS")
+	goarch := fs.String("arch", runtime.GOARCH, "target architecture")
+	keyFile := fs.String("key-file", "", "file containing base64 Ed25519 private key (or set HAVNBYTE_SIGNING_KEY_B64)")
+	outPath := fs.String("out", "", "output manifest JSON path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *binPath == "" || *ver == "" || *outPath == "" {
+		return fmt.Errorf("--binary, --version, and --out are required")
+	}
+	keyB64 := strings.TrimSpace(os.Getenv("HAVNBYTE_SIGNING_KEY_B64"))
+	if keyB64 == "" && *keyFile != "" {
+		raw, err := os.ReadFile(*keyFile)
+		if err != nil {
+			return fmt.Errorf("read signing key file: %w", err)
+		}
+		keyB64 = strings.TrimSpace(string(raw))
+	}
+	if keyB64 == "" {
+		return fmt.Errorf("missing Ed25519 signing key (set HAVNBYTE_SIGNING_KEY_B64 or --key-file)")
+	}
+	privRaw, err := base64.StdEncoding.DecodeString(keyB64)
+	if err != nil || len(privRaw) != ed25519.PrivateKeySize {
+		return fmt.Errorf("invalid base64 Ed25519 private key")
+	}
+	sm, err := updater.SignManifest(ed25519.PrivateKey(privRaw), *binPath, *ver, *channel, *goos, *goarch)
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(sm, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*outPath, append(raw, '\n'), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("Signed manifest written to %s (%s %s/%s)\n", *outPath, *ver, *goos, *goarch)
+	return nil
+}
+
 func runUpdater(args []string) error {
 	fs := flag.NewFlagSet("updater", flag.ContinueOnError)
-	pubKeyB64 := fs.String("pubkey", "", "base64 Ed25519 trust root public key")
+	pubKeyB64 := fs.String("pubkey", "", "override base64 Ed25519 trust root public key")
+	allowCustomKey := fs.Bool("allow-custom-pubkey", false, "explicitly permit --pubkey override when overriding/missing compiled-in trust root")
+	allowDowngrade := fs.Bool("allow-downgrade", false, "permit installing an older version than currently running")
 	manifestFile := fs.String("manifest", "", "path to signed manifest JSON")
 	newBin := fs.String("binary", "", "path to candidate binary")
 	targetBin := fs.String("target", "/usr/local/bin/havnbyte", "installed binary path")
 	backupDir := fs.String("backup-dir", "/var/lib/havnbyte/update-backups", "backup directory")
 	dataDir := fs.String("data-dir", "/var/lib/havnbyte", "data directory")
 	healthURL := fs.String("health-url", "http://127.0.0.1:8080", "local management URL for post-boot check")
+	stopCmd := fs.String("stop-cmd", defaultStopCmd(), "command to stop service before snapshot/swap")
+	restartCmd := fs.String("restart-cmd", defaultRestartCmd(), "command to restart service after swap/rollback")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	pubRaw, err := base64.StdEncoding.DecodeString(*pubKeyB64)
+	selectedKey := updater.PinnedPublicKeyB64
+	if *pubKeyB64 != "" {
+		if !*allowCustomKey {
+			return fmt.Errorf("--pubkey override requires --allow-custom-pubkey")
+		}
+		selectedKey = *pubKeyB64
+	}
+	if selectedKey == "" {
+		return fmt.Errorf("no compiled-in release trust root public key; build release with PinnedPublicKeyB64 or pass --pubkey with --allow-custom-pubkey for testing")
+	}
+	pubRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(selectedKey))
 	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
-		return fmt.Errorf("invalid Ed25519 --pubkey")
+		return fmt.Errorf("invalid Ed25519 public key")
 	}
 	smRaw, err := os.ReadFile(*manifestFile)
 	if err != nil {
@@ -300,7 +366,7 @@ func runUpdater(args []string) error {
 	if err := json.Unmarshal(smRaw, &sm); err != nil {
 		return err
 	}
-	m, err := updater.VerifyArtifact(ed25519.PublicKey(pubRaw), sm, *newBin, runtime.GOOS, runtime.GOARCH)
+	m, err := updater.VerifyArtifactWithCurrent(ed25519.PublicKey(pubRaw), sm, *newBin, runtime.GOOS, runtime.GOARCH, version.Version, *allowDowngrade)
 	if err != nil {
 		return err
 	}
@@ -308,10 +374,25 @@ func runUpdater(args []string) error {
 	if err != nil {
 		return err
 	}
+	runShell := func(cmdStr string) func(context.Context) error {
+		if strings.TrimSpace(cmdStr) == "" {
+			return nil
+		}
+		parts := strings.Fields(cmdStr)
+		return func(ctx context.Context) error {
+			cmd := exec.CommandContext(ctx, parts[0], parts[1:]...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("%s: %w (%s)", cmdStr, err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+	}
 	tx := &updater.Transaction{
 		BinaryPath:  *targetBin,
 		BackupDir:   *backupDir,
 		DB:          db,
+		StopFn:      runShell(*stopCmd),
+		RestartFn:   runShell(*restartCmd),
 		HealthCheck: func(ctx context.Context) error { return updater.LocalHealthProbe(ctx, *healthURL) },
 	}
 	if err := tx.Apply(context.Background(), *newBin); err != nil {
@@ -319,6 +400,27 @@ func runUpdater(args []string) error {
 	}
 	fmt.Printf("Verified and applied Havnbyte %s (%s/%s)\n", m.Version, m.OS, m.Arch)
 	return nil
+}
+
+func defaultStopCmd() string {
+	if runtime.GOOS == "linux" {
+		return "systemctl stop havnbyte"
+	}
+	return ""
+}
+
+func defaultRestartCmd() string {
+	if runtime.GOOS == "linux" {
+		return "systemctl restart havnbyte"
+	}
+	return ""
+}
+
+func formatListenURL(scheme, addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return fmt.Sprintf("%s://localhost%s", scheme, addr)
+	}
+	return fmt.Sprintf("%s://%s", scheme, addr)
 }
 
 func findTLSFiles(tlsDir string) (certPath, keyPath string) {

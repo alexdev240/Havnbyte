@@ -310,6 +310,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if sess, err := s.auth.ValidateRequest(r); err == nil {
+		if !s.auth.VerifyCSRF(r, sess) {
+			writeAPIError(w, http.StatusForbidden, "csrf_invalid", "Missing or invalid CSRF token")
+			return
+		}
 		_ = s.auth.DeleteSession(r.Context(), sess.ID)
 	}
 	s.auth.ClearSessionCookie(w)
@@ -461,6 +465,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, _ *Sessi
 	if oldestUnverified.v > 0 {
 		v := oldestUnverified.v
 		oldestPtr = &v
+	}
+
+	if activeJobs == nil {
+		activeJobs = []types.TransferJob{}
+	}
+	if openInc == nil {
+		openInc = []types.Incident{}
+	}
+	if recent == nil {
+		recent = []types.ObjectSummary{}
 	}
 
 	writeAPIJSON(w, http.StatusOK, map[string]any{

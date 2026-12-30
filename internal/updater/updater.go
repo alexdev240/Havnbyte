@@ -115,13 +115,15 @@ type Transaction struct {
 	BinaryPath  string
 	BackupDir   string
 	DB          *catalog.DB
-	RestartFn   func(ctx context.Context) error
+	DBPath      string                          // Optional explicit path if DB is nil (when service is already stopped)
+	StopFn      func(ctx context.Context) error // Stops running service BEFORE snapshot/swap/rollback
+	RestartFn   func(ctx context.Context) error // Starts service after swap/rollback
 	HealthCheck func(ctx context.Context) error // Must check local health/DB/cache ONLY — never cloud outages!
 }
 
-// Apply atomically backs up the current binary and consistent SQLite WAL snapshot,
+// Apply stops the service safely, backs up the current binary and consistent SQLite WAL snapshot,
 // swaps in newBinaryPath, invokes RestartFn, runs local HealthCheck, and automatically
-// rolls back BOTH binary and database snapshot if restart or health verification fails.
+// stops and rolls back BOTH binary and database snapshot if restart or health verification fails.
 func (t *Transaction) Apply(ctx context.Context, newBinaryPath string) error {
 	if err := os.MkdirAll(t.BackupDir, 0o700); err != nil {
 		return err
@@ -129,29 +131,52 @@ func (t *Transaction) Apply(ctx context.Context, newBinaryPath string) error {
 	prevBin := filepath.Join(t.BackupDir, "havnbyte.prev")
 	prevDB := filepath.Join(t.BackupDir, "havnbyte.prev.db")
 
-	// 1. Back up current binary.
-	if err := copyFile(t.BinaryPath, prevBin, 0o755); err != nil {
-		return fmt.Errorf("updater: backup binary: %w", err)
-	}
-
-	// 2. Consistent SQLite WAL snapshot before touching binary/schema.
-	if t.DB != nil {
-		if err := t.DB.Snapshot(ctx, prevDB); err != nil {
-			return fmt.Errorf("updater: snapshot db: %w", err)
+	// 1. Stop live service before snapshotting/swapping so no process writes during upgrade.
+	if t.StopFn != nil {
+		if err := t.StopFn(ctx); err != nil {
+			return fmt.Errorf("updater: stop service: %w", err)
 		}
 	}
 
-	// 3. Stage and atomically swap binary.
+	// 2. Back up current binary.
+	if err := copyFile(t.BinaryPath, prevBin, 0o755); err != nil {
+		if t.RestartFn != nil {
+			_ = t.RestartFn(ctx)
+		}
+		return fmt.Errorf("updater: backup binary: %w", err)
+	}
+
+	// 3. Consistent SQLite WAL snapshot before touching binary/schema.
+	dbPath := t.DBPath
+	if t.DB != nil {
+		dbPath = t.DB.Path()
+		if err := t.DB.Snapshot(ctx, prevDB); err != nil {
+			if t.RestartFn != nil {
+				_ = t.RestartFn(ctx)
+			}
+			return fmt.Errorf("updater: snapshot db: %w", err)
+		}
+		// Close handle before swap so restarted service has exclusive writer access.
+		_ = t.DB.Close()
+	}
+
+	// 4. Stage and atomically swap binary.
 	staged := t.BinaryPath + ".new"
 	if err := copyFile(newBinaryPath, staged, 0o755); err != nil {
+		if t.RestartFn != nil {
+			_ = t.RestartFn(ctx)
+		}
 		return fmt.Errorf("updater: stage new binary: %w", err)
 	}
 	if err := os.Rename(staged, t.BinaryPath); err != nil {
 		_ = os.Remove(staged)
+		if t.RestartFn != nil {
+			_ = t.RestartFn(ctx)
+		}
 		return fmt.Errorf("updater: swap binary: %w", err)
 	}
 
-	// 4. Restart and verify local health (explicitly NOT failing on Drive/cloud outage!).
+	// 5. Restart and verify local health (explicitly NOT failing on Drive/cloud outage!).
 	var runErr error
 	if t.RestartFn != nil {
 		runErr = t.RestartFn(ctx)
@@ -163,25 +188,30 @@ func (t *Transaction) Apply(ctx context.Context, newBinaryPath string) error {
 		return nil
 	}
 
-	// 5. Roll back binary and database snapshot atomically, tracking all rollback errors.
+	// 6. Stop failed candidate, then roll back binary and database snapshot atomically.
 	var rbErrs []string
+	if t.StopFn != nil {
+		if err := t.StopFn(ctx); err != nil {
+			rbErrs = append(rbErrs, "stop failed candidate: "+err.Error())
+		}
+	}
 	if err := copyFile(prevBin, staged, 0o755); err != nil {
 		rbErrs = append(rbErrs, "copy prev binary: "+err.Error())
 	} else if err := os.Rename(staged, t.BinaryPath); err != nil {
 		rbErrs = append(rbErrs, "swap prev binary: "+err.Error())
 	}
-	if t.DB != nil {
-		dbPath := t.DB.Path()
-		dbTmp := dbPath + ".restore-tmp"
-		_ = t.DB.Close()
-		if err := copyFile(prevDB, dbTmp, 0o600); err != nil {
-			rbErrs = append(rbErrs, "stage prev db: "+err.Error())
-		} else {
-			_ = os.Remove(dbPath + "-wal")
-			_ = os.Remove(dbPath + "-shm")
-			if err := os.Rename(dbTmp, dbPath); err != nil {
-				_ = os.Remove(dbTmp)
-				rbErrs = append(rbErrs, "restore prev db: "+err.Error())
+	if dbPath != "" {
+		if _, err := os.Stat(prevDB); err == nil {
+			dbTmp := dbPath + ".restore-tmp"
+			if err := copyFile(prevDB, dbTmp, 0o600); err != nil {
+				rbErrs = append(rbErrs, "stage prev db: "+err.Error())
+			} else {
+				_ = os.Remove(dbPath + "-wal")
+				_ = os.Remove(dbPath + "-shm")
+				if err := os.Rename(dbTmp, dbPath); err != nil {
+					_ = os.Remove(dbTmp)
+					rbErrs = append(rbErrs, "restore prev db: "+err.Error())
+				}
 			}
 		}
 	}

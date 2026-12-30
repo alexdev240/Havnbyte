@@ -1,0 +1,6 @@
+# Narrowly scoped sudoers policy allowing the unprivileged havnbyte service
+# to trigger only the verified updater subcommand with no shell access.
+# Install to /etc/sudoers.d/havnbyte-updater (mode 0440) after configuring
+# a pinned release trust root public key.
+Defaults:havnbyte !requiretty
+havnbyte ALL=(root) NOPASSWD: /usr/local/bin/havnbyte updater *

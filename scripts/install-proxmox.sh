@@ -4,7 +4,7 @@ set -euo pipefail
 # Havnbyte Proxmox VE unprivileged Debian LXC installer.
 # Default allocation: 2 cores, 1024 MB RAM, 8 GB root disk, separate 100 GB cache volume.
 # Preflights privileges, Proxmox tools, storage capacity, and CT ID conflicts.
-# Never overwrites an existing guest.
+# Verifies SHA256SUMS inside the container before installing. Never overwrites an existing guest.
 
 VERSION="${HAVNBYTE_VERSION:-latest}"
 MODE="default"
@@ -21,6 +21,8 @@ VLAN=""
 IP_CFG="dhcp"
 ONBOOT=1
 BINARY_URL=""
+CHECKSUMS_URL=""
+ALLOW_UNVERIFIED=0
 DRY_RUN=0
 
 usage() {
@@ -42,7 +44,9 @@ Options:
   --vlan <tag>              Optional VLAN tag
   --ip <dhcp|CIDR,gw=IP>    Network addressing (default: dhcp)
   --onboot <0|1>            Start container on boot (default: 1)
-  --binary-url <url>        Override release binary tarball URL
+  --binary-url <url>        Override release binary URL
+  --checksums-url <url>     Override SHA256SUMS URL matching binary release
+  --allow-unverified        Skip SHA256SUMS check (NOT recommended; disposable testing only)
   --dry-run                 Validate preflight and print planned actions without modifying host
   -h, --help                Show help
 EOF
@@ -65,6 +69,8 @@ while [[ $# -gt 0 ]]; do
     --ip) IP_CFG="$2"; shift 2 ;;
     --onboot) ONBOOT="$2"; shift 2 ;;
     --binary-url) BINARY_URL="$2"; shift 2 ;;
+    --checksums-url) CHECKSUMS_URL="$2"; shift 2 ;;
+    --allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -142,6 +148,11 @@ echo "  Cache volume:  ${CACHE_SIZE} GB on ${CACHE_STORAGE} -> /var/cache/havnby
 echo "  Network:       ${NET0}"
 echo "  Auto-start:    ${ONBOOT}"
 echo "  Version:       ${VERSION}"
+if [[ "$ALLOW_UNVERIFIED" -eq 1 ]]; then
+  echo "  Checksum:      SKIPPED (--allow-unverified)"
+else
+  echo "  Checksum:      SHA256SUMS verified"
+fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
   echo "Dry run complete — no changes made."
@@ -174,7 +185,7 @@ pct create "$CTID" "local:vztmpl/${TEMPLATE}" \
 # Wait briefly for networking inside container.
 sleep 3
 
-# Provision havnbyte user, directories, binary, and systemd unit inside the LXC.
+# Provision havnbyte user, directories, verified binary, and systemd unit inside the LXC.
 ARCH="$(pct exec "$CTID" -- uname -m)"
 case "$ARCH" in
   x86_64) GOARCH="amd64" ;;
@@ -182,24 +193,50 @@ case "$ARCH" in
   *) echo "ERROR: Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
+BIN_NAME="havnbyte-linux-${GOARCH}"
+if [[ "$VERSION" == "latest" ]]; then
+  RELEASE_BASE="https://github.com/alexdev240/Havnbyte/releases/latest/download"
+else
+  RELEASE_BASE="https://github.com/alexdev240/Havnbyte/releases/download/${VERSION}"
+fi
 if [[ -z "$BINARY_URL" ]]; then
-  if [[ "$VERSION" == "latest" ]]; then
-    BINARY_URL="https://github.com/alexdev240/Havnbyte/releases/latest/download/havnbyte-linux-${GOARCH}"
-  else
-    BINARY_URL="https://github.com/alexdev240/Havnbyte/releases/download/${VERSION}/havnbyte-linux-${GOARCH}"
-  fi
+  BINARY_URL="${RELEASE_BASE}/${BIN_NAME}"
+fi
+if [[ -z "$CHECKSUMS_URL" ]]; then
+  CHECKSUMS_URL="${RELEASE_BASE}/SHA256SUMS"
 fi
 
-pct exec "$CTID" -- bash -euo pipefail -c "
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl >/dev/null
-  id -u havnbyte >/dev/null 2>&1 || useradd --system --home /var/lib/havnbyte --shell /usr/sbin/nologin havnbyte
-  mkdir -p /var/lib/havnbyte /var/cache/havnbyte
-  chown -R havnbyte:havnbyte /var/lib/havnbyte /var/cache/havnbyte
-  chmod 0700 /var/lib/havnbyte /var/cache/havnbyte
-  curl -fsSL '${BINARY_URL}' -o /usr/local/bin/havnbyte
-  chmod 0755 /usr/local/bin/havnbyte
-  cat > /etc/systemd/system/havnbyte.service <<'UNIT'
+# Pass all URLs/flags as positional args to avoid shell interpolation inside container.
+pct exec "$CTID" -- bash -euo pipefail -s -- "$BINARY_URL" "$CHECKSUMS_URL" "$BIN_NAME" "$ALLOW_UNVERIFIED" <<'PROVISION'
+BINARY_URL="$1"
+CHECKSUMS_URL="$2"
+BIN_NAME="$3"
+ALLOW_UNVERIFIED="$4"
+
+apt-get update -qq
+apt-get install -y -qq ca-certificates curl coreutils >/dev/null
+id -u havnbyte >/dev/null 2>&1 || useradd --system --home /var/lib/havnbyte --shell /usr/sbin/nologin havnbyte
+mkdir -p /var/lib/havnbyte /var/cache/havnbyte
+chown -R havnbyte:havnbyte /var/lib/havnbyte /var/cache/havnbyte
+chmod 0700 /var/lib/havnbyte /var/cache/havnbyte
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+curl -fsSL "$BINARY_URL" -o "${TMP_DIR}/${BIN_NAME}"
+if [[ "$ALLOW_UNVERIFIED" != "1" ]]; then
+  curl -fsSL "$CHECKSUMS_URL" -o "${TMP_DIR}/SHA256SUMS"
+  EXPECTED_LINE="$(awk -v name="$BIN_NAME" '$2 == name || $2 == "*"name {print; exit}' "${TMP_DIR}/SHA256SUMS")"
+  if [[ -z "$EXPECTED_LINE" ]]; then
+    echo "ERROR: Checksum entry for ${BIN_NAME} not found in SHA256SUMS." >&2
+    exit 1
+  fi
+  (cd "$TMP_DIR" && printf '%s\n' "$EXPECTED_LINE" | sha256sum -c -)
+fi
+
+install -m 0755 "${TMP_DIR}/${BIN_NAME}" /usr/local/bin/havnbyte
+
+cat > /etc/systemd/system/havnbyte.service <<'UNIT'
 [Unit]
 Description=Havnbyte — Self-hosted S3 gateway for Google Drive
 After=network-online.target local-fs.target
@@ -226,9 +263,9 @@ MemoryMax=950M
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl daemon-reload
-  systemctl enable --now havnbyte
-"
+systemctl daemon-reload
+systemctl enable --now havnbyte
+PROVISION
 
 sleep 2
 IP_ADDR="$(pct exec "$CTID" -- hostname -I | awk '{print $1}')"
