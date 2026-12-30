@@ -1,0 +1,35 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+client_secret*.json
+token.json
+/secrets/
+/private/
+# Runtime and generated data
+*.db
+*.db-*
+*.sqlite*
+*.log
+/cache/
+/data/
+/backups/
+/tmp/
+/dist/
+/bin/
+node_modules/
+coverage/
+web/dist/
+playwright-report/
+test-results/
+# Per-machine editor state
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+.worktrees/
