@@ -286,10 +286,43 @@ func matchesFakeQuery(f *drive.File, q string) bool {
 	if q == "" {
 		return true
 	}
-	// Parse simple Drive query clauses joined by " and ".
+	// Handle "appProperties has { key='...' and value='...' }" before splitting on " and ".
+	for {
+		idx := strings.Index(q, "appProperties has {")
+		if idx < 0 {
+			break
+		}
+		end := strings.IndexByte(q[idx:], '}')
+		if end < 0 {
+			break
+		}
+		clause := q[idx : idx+end+1]
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(clause, "appProperties has {"), "}"))
+		var pk, pv string
+		for _, p := range strings.Split(inner, " and ") {
+			p = strings.TrimSpace(p)
+			if strings.HasPrefix(p, "key=") {
+				pk = strings.Trim(strings.TrimPrefix(p, "key="), "'")
+			} else if strings.HasPrefix(p, "value=") {
+				pv = strings.Trim(strings.TrimPrefix(p, "value="), "'")
+			}
+		}
+		if f.AppProperties[pk] != pv {
+			return false
+		}
+		q = strings.TrimSpace(q[:idx] + " " + q[idx+end+1:])
+		q = strings.TrimPrefix(q, "and ")
+		q = strings.TrimSuffix(q, " and")
+	}
+	if q == "" {
+		return true
+	}
 	clauses := strings.Split(q, " and ")
 	for _, c := range clauses {
 		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
 		switch {
 		case c == "trashed = false":
 			if f.Trashed {
@@ -320,23 +353,6 @@ func matchesFakeQuery(f *drive.File, q string) bool {
 		case strings.HasPrefix(c, "mimeType = "):
 			val := strings.Trim(strings.TrimPrefix(c, "mimeType = "), "'")
 			if f.MimeType != val {
-				return false
-			}
-		case strings.HasPrefix(c, "appProperties has "):
-			// Format: appProperties has { key='hb_v' and value='1' }
-			inner := strings.TrimSpace(strings.TrimPrefix(c, "appProperties has "))
-			inner = strings.Trim(inner, "{}")
-			parts := strings.Split(inner, " and ")
-			var pk, pv string
-			for _, p := range parts {
-				p = strings.TrimSpace(p)
-				if strings.HasPrefix(p, "key=") {
-					pk = strings.Trim(strings.TrimPrefix(p, "key="), "'")
-				} else if strings.HasPrefix(p, "value=") {
-					pv = strings.Trim(strings.TrimPrefix(p, "value="), "'")
-				}
-			}
-			if f.AppProperties[pk] != pv {
 				return false
 			}
 		}

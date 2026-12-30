@@ -2,13 +2,13 @@
 
 | Field | Current handoff |
 | --- | --- |
-| Branch | `feat/m0-foundation` (merging to `main` after CI passes) |
-| Completed | Git synced to design commit `2559bcd`. M0 foundation complete: pinned Go `1.27.5` & Node `26`, `web/` Vite/React 19/strict TS 6/Tailwind v4 with embedded Go SPA handler & optimized icons from `design/havnbyte.png`, `internal/catalog` (`modernc.org/sqlite` WAL + `synchronous=FULL` + initial schema + `VACUUM INTO` snapshot), `internal/crypto` (machine-local AES-256-GCM keyring, Argon2id, password-sealed export), `internal/staging` (UUID paths, atomic reservation, fsync, reader leases, corruption check), `internal/drive` adapter contract, `internal/s3gw` (SigV4 header/presigned/chunked + S3 XML + per-bucket grants), GitHub Actions CI + Dependabot. |
-| Next | M1 — Implement Drive v3 HTTP client + faithful fault-injecting fake Drive server, durable transfer worker pool with resumable offset probing and checksum gate, full S3-to-catalog-to-staging-to-Drive vertical slice, and remote/local ack durability tests. |
-| Evidence | `scripts/check.ps1` passed on Windows amd64: web typecheck/lint/vitest/build, `gofmt`, `go vet`, `go test` (`catalog`, `crypto`, `staging`, `s3gw` cross-SDK test with `aws-sdk-go-v2/service/s3 v1.119.6` & `minio-go/v7 v7.4.1`), plus static builds for `windows/amd64`, `linux/amd64`, `linux/arm64`. |
-| Independent review | Pending (scheduled at M7 for auth, durability, updater, rollback, and CI). |
-| Blockers | None for automated development. Live Proxmox/Google Drive/AMP/Coolify/50 GB acceptance tests require disposable targets later. |
-| Pending decisions | No open product decisions. Recorded `D-M0-01`..`D-M0-03` in `DECISIONS.md`. |
+| Branch | `feat/m1-vertical-slice` (M0 `5d41bdc` merged to `main`, CI green) |
+| Completed | **M0**: Pinned Go `1.27.5` / Node `26`, CI + Dependabot, `web/` scaffold + embedded SPA, `catalog`, `crypto`, `staging`, `drive`, `s3gw` (cross-SDK verified). **M1 + M2**: Full `catalog` store (`store.go`, `objects.go`), `transfer` durable worker pool (`engine.go`, `worker.go`, `recovery.go`) covering remote & opt-in local ack, resumable chunking with offset probe & `Retry-After` backoff, SHA-256 verification w/ streamed read-back fallback, sequential multipart streaming without full-file copy, immediate `local_only` multipart reads, replacement + generation fencing + tombstones, trash-only deletes, cache eviction respecting leases & protecting pending bytes, quotas, recovery manifest, fresh-install discovery ignoring foreign files & shortcuts, missing-file reconciliation, restore-from-trash, retention preview & apply. |
+| Next | M3 — Claim guard, local admin + Argon2id sessions + CSRF + rate limiting, Pocket ID OIDC, LAN TLS local CA & SAN certs, Google OAuth wizard, encrypted config export/import, full REST API + SSE hub, wire dual listeners (`:8080` mgmt, `:9000` S3) in `cmd/havnbyte`. |
+| Evidence | M0 CI run `52846757748` PASSED (Web + Go `-race` + `CGO_ENABLED=0` + `govulncheck` + cross-builds). Local `go test -v ./internal/transfer/...`: 5/5 PASSED (remote/local ack, resumable drop/readback/corrupt digest, multipart/replace/trash/eviction, fresh-install discovery/missing/restore, crash-restart/quota/lease-eviction/retention/local-multipart). |
+| Independent review | Pending (scheduled at M7). |
+| Blockers | None for automated development. Live Proxmox/Google Drive/AMP/Coolify/50 GB acceptance pending disposable targets. |
+| Pending decisions | No open product decisions. See `DECISIONS.md` (`D-M0-01`..`D-M0-03`). |
 
 ## Clean clone resume
 
