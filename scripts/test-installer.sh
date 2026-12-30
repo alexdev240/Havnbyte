@@ -63,16 +63,14 @@ if [[ "$cmd" == "exec" ]]; then
   fi
   if [[ "${1:-}" == "bash" && "${MOCK_RUN_PROVISION:-0}" == "1" ]]; then
     # Run the provisioning script in-place with mocked system commands (no root required).
-    shift # bash
-    shift # -euo pipefail
-    shift # -s
+    while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done
     shift # --
     script="$(cat)"
-    script="${script//\/usr\/local\/bin\/havnbyte/${MOCK_ROOT}\/usr\/local\/bin\/havnbyte}"
-    script="${script//\/etc\/systemd\/system\/havnbyte.service/${MOCK_ROOT}\/etc\/systemd\/system\/havnbyte.service}"
-    script="${script//\/var\/lib\/havnbyte/${MOCK_ROOT}\/var\/lib\/havnbyte}"
-    script="${script//\/var\/cache\/havnbyte/${MOCK_ROOT}\/var\/cache\/havnbyte}"
-    bash -euo pipefail -c "$script" -- "$@"
+    script="${script//\/usr\/local\/bin\/havnbyte/${MOCK_ROOT}/usr/local/bin/havnbyte}"
+    script="${script//\/etc\/systemd\/system\/havnbyte.service/${MOCK_ROOT}/etc/systemd/system/havnbyte.service}"
+    script="${script//\/var\/lib\/havnbyte/${MOCK_ROOT}/var/lib/havnbyte}"
+    script="${script//\/var\/cache\/havnbyte/${MOCK_ROOT}/var/cache/havnbyte}"
+    printf '%s\n' "$script" | bash -euo pipefail -s -- "$@"
     exit $?
   fi
 fi
