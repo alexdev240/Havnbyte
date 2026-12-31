@@ -6,7 +6,11 @@ A self-hosted S3 gateway for Google Drive.
 
 Point CubeCoders AMP and Coolify at a private S3 endpoint. Keep ordinary, downloadable backup files in a personal Google Drive account. If the gateway disappears, verified files remain directly usable.
 
-**Project status · Implementation and release hardening complete. Partial PVE 9.3.1 bootstrap passed; live acceptance still pending.** Automated unit, integration, cross-SDK, security, fault-injection, updater rollback, mocked installer checksum/`lost+found` regression, and local Chromium browser checks pass. On PVE 9.3.1 (`6d90f83`, unprivileged Debian 12 LXC, separate `local-lvm` cache), advanced dry-run, creation, staged SHA-256 verification via `file://`, service startup as `havnbyte` (after fixing non-recursive `chown`), `/healthz`/`/readyz` `200`, unsigned S3 `403`, and setup step 1 passed. Owner setup, HTTPS through a reverse proxy, and Google Drive authorization have since passed live. The installer re-run, 5 GiB and 50 GiB interrupted backups and restores, a Coolify database restore, an AMP 2 backup and restore, fresh-guest recovery and configuration export/import have passed live on disposable guests. Local CA TLS, AMP scheduled backups and retention, and Coolify instance backup remain `PENDING` — see [TESTING.md](TESTING.md). Keep your existing backups until live acceptance completes.
+**[Havnbyte 1.0.0 Beta 1](https://github.com/alexdev240/Havnbyte/releases/tag/v1.0.0-beta.1) is available for testing.** [Install on Proxmox](https://havnbyte.com/docs#install) · [Compatibility and roadmap](https://havnbyte.com/project) · [Live test results](TESTING.md)
+
+Use `HAVNBYTE_VERSION=v1.0.0-beta.1` with the installer. GitHub excludes prereleases from `latest`. The beta includes Linux amd64 and arm64 binaries and unsigned SHA-256 checksums. Updates are manual. Keep your existing backups.
+
+Live tests covered interrupted 5 GiB and 50 GiB transfers, fresh guest recovery, AMP 2 manual backups and Coolify database recovery. Long AMP uploads can report an error despite successful storage. Check verification status and perform a restore before relying on a backup.
 
 ## Next steps
 
@@ -14,7 +18,7 @@ Point CubeCoders AMP and Coolify at a private S3 endpoint. Keep ordinary, downlo
 | --- | --- | --- |
 | Code, CI, security hardening & local browser check | **Done** | Maintain on `main`; Actions are SHA-pinned and `govulncheck` is version-pinned. |
 | Production release signing key (optional before tagging) | **Owner action when ready to publish** | Generate an offline Ed25519 key pair (see [docs/UPDATES.md](docs/UPDATES.md)), store the public key in repo variable `HAVNBYTE_RELEASE_PUBLIC_KEY` and the private key in secret `HAVNBYTE_RELEASE_SIGNING_KEY`. Never commit private keys. |
-| Disposable Proxmox VE live acceptance | **Next live action (`PENDING`)** | Follow [docs/PROXMOX_TEST_GUIDE.md](docs/PROXMOX_TEST_GUIDE.md) step by step on a disposable container and disposable Google Drive/AMP/Coolify test targets, then record results in [TESTING.md](TESTING.md). |
+| Disposable Proxmox VE live acceptance | **Partial** | Follow [docs/PROXMOX_TEST_GUIDE.md](docs/PROXMOX_TEST_GUIDE.md) step by step on a disposable container and disposable Google Drive/AMP/Coolify test targets, then record results in [TESTING.md](TESTING.md). |
 | Stable `v1.0.0` release tag | **Gated on live evidence** | Tag only after all live acceptance gates in [TESTING.md](TESTING.md) pass. |
 
 **Resume prompt for Antigravity, Codex or Claude Code**
