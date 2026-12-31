@@ -13,6 +13,8 @@ import {
 } from '@/lib/api';
 import { formatUptime } from '@/lib/format';
 import { useTheme, type ThemeMode } from '@/lib/theme';
+import { GOOGLE_CALLBACK_PATH, type CallbackVerdict } from '@/lib/oauth';
+import { GoogleCallbackGuide } from '@/components/GoogleCallbackGuide';
 import { Badge, Button, Card, Input, Label, Select } from '@/components/ui';
 
 type Tab = 'connection' | 'network' | 'auth' | 'ops' | 'recovery' | 'system';
@@ -33,7 +35,7 @@ export function SettingsPage() {
   const [gClientId, setGClientId] = useState('');
   const [gClientSecret, setGClientSecret] = useState('');
   const [gRedirect, setGRedirect] = useState('');
-  const [gWarnings, setGWarnings] = useState<string[]>([]);
+  const [gVerdict, setGVerdict] = useState<CallbackVerdict | null>(null);
 
   // OIDC form
   const [oidcEnabled, setOidcEnabled] = useState(false);
@@ -74,7 +76,7 @@ export function SettingsPage() {
     setReports(rp);
     setSchedules(sc);
     setGClientId(st.google.clientId);
-    setGRedirect(st.google.redirectUri || `${window.location.origin}/api/auth/google/callback`);
+    setGRedirect(st.google.redirectUri || `${window.location.origin}${GOOGLE_CALLBACK_PATH}`);
     setOidcEnabled(st.oidc.enabled);
     setOidcIssuer(st.oidc.issuer);
     setOidcClientId(st.oidc.clientId);
@@ -86,6 +88,34 @@ export function SettingsPage() {
     const id = requestAnimationFrame(() => { void load(); });
     return () => cancelAnimationFrame(id);
   }, [load]);
+
+  // Validate the callback while it is edited so problems show before saving or authorizing.
+  const callbackUri = gRedirect.trim();
+  useEffect(() => {
+    if (!callbackUri) return;
+    let active = true;
+    const id = setTimeout(() => {
+      api<{ valid: boolean; warnings: string[] | null }>('/api/settings/google/validate-uri', {
+        method: 'POST',
+        body: JSON.stringify({ redirectUri: callbackUri }),
+      })
+        .then((res) => {
+          if (active) setGVerdict({ uri: callbackUri, valid: res.valid, warnings: res.warnings ?? [] });
+        })
+        .catch(() => {
+          // The server validates again on save and on authorization.
+        });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(id);
+    };
+  }, [callbackUri]);
+
+  const verdict = gVerdict?.uri === callbackUri ? gVerdict : null;
+  const googleUnsaved =
+    !!settings &&
+    (callbackUri !== settings.google.redirectUri || gClientId.trim() !== settings.google.clientId || gClientSecret !== '');
 
   const flash = (msg: string, isErr = false) => {
     if (isErr) {
@@ -100,12 +130,12 @@ export function SettingsPage() {
   async function saveGoogle(e: FormEvent) {
     e.preventDefault();
     try {
-      const res = await api<{ ok: boolean; valid: boolean; warnings: string[] }>('/api/settings/google', {
+      await api('/api/settings/google', {
         method: 'PUT',
-        body: JSON.stringify({ clientId: gClientId.trim(), clientSecret: gClientSecret, redirectUri: gRedirect.trim(), testingMode: true }),
+        body: JSON.stringify({ clientId: gClientId.trim(), clientSecret: gClientSecret, redirectUri: callbackUri, testingMode: true }),
       });
-      setGWarnings(res.warnings ?? []);
-      flash(res.valid ? 'Google OAuth client saved. Click "Authorize Google Drive" to connect.' : 'Saved with redirect URI error — review warnings below.', !res.valid);
+      setGClientSecret('');
+      flash('Google OAuth client saved. Click "Authorize Google Drive" to connect.');
       await load();
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Failed to save Google settings', true);
@@ -274,15 +304,14 @@ export function SettingsPage() {
               <Label htmlFor="g-redir">Authorized Redirect URI</Label>
               <Input id="g-redir" className="font-mono" value={gRedirect} onChange={(e) => setGRedirect(e.target.value)} />
             </div>
-            {gWarnings.length > 0 && (
-              <ul className="space-y-1 rounded-lg bg-warning-soft p-3 text-xs text-warning">
-                {gWarnings.map((w) => <li key={w}>• {w}</li>)}
-              </ul>
-            )}
+            <GoogleCallbackGuide callback={callbackUri} verdict={verdict} pageUrl={window.location.href} onUseCallback={setGRedirect} />
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="secondary">Save & validate URI</Button>
-              <Button type="button" variant="primary" onClick={() => void startGoogle()}>Authorize Google Drive</Button>
+              <Button type="button" variant="primary" disabled={googleUnsaved || verdict?.valid === false} onClick={() => void startGoogle()}>Authorize Google Drive</Button>
             </div>
+            {googleUnsaved && verdict?.valid !== false && (
+              <p className="text-xs text-text-secondary">Save these settings before authorizing.</p>
+            )}
           </form>
         </Card>
       )}

@@ -79,24 +79,50 @@ func NewOAuthManager(db *catalog.DB, kr *crypto.Keyring) *OAuthManager {
 	}
 }
 
+// googleCallbackPath is the route registered in Server.Handler for Google's OAuth response.
+const googleCallbackPath = "/api/auth/google/callback"
+
+// isPrivateOnlyHostname reports hostnames without a public top-level domain, which Google
+// refuses to register. The suffix list covers common home-network names and is not exhaustive.
+func isPrivateOnlyHostname(host string) bool {
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".local", ".localdomain", ".localhost", ".lan", ".home", ".internal", ".intranet", ".private", ".corp"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateLANRedirectURI inspects a redirect URI against Google OAuth Web App constraints
-// and returns human-readable warnings/errors.
+// and returns human-readable warnings/errors. When valid is false, warnings[0] is the reason.
 func ValidateLANRedirectURI(rawURI string) (warnings []string, valid bool) {
 	u, err := url.Parse(strings.TrimSpace(rawURI))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return []string{"Redirect URI must be a valid http(s) URL."}, false
 	}
-	host := u.Hostname()
-	if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
-		return []string{"Google OAuth Web clients reject raw LAN IP addresses (" + host + "). Use a registered HTTPS hostname under a domain you own with local DNS pointing to this container."}, false
+	if u.User != nil || u.Fragment != "" {
+		return []string{"Redirect URI must not contain a username, password or # fragment."}, false
 	}
-	if strings.HasSuffix(strings.ToLower(host), ".local") {
-		return []string{"Google OAuth rejects .local mDNS hostnames. Use a registered hostname under a domain you own."}, false
+	if !strings.HasSuffix(u.Path, googleCallbackPath) {
+		return []string{"Redirect URI must end with " + googleCallbackPath + ", the address where Havnbyte receives Google's response."}, false
 	}
-	if host == "localhost" || host == "127.0.0.1" {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip := net.ParseIP(host)
+	if ip != nil && !ip.IsLoopback() {
+		return []string{"Google OAuth Web clients reject raw LAN IP addresses (" + host + "). Use a registered HTTPS hostname under a domain you own with local DNS pointing to this container, or localhost through an SSH port forward."}, false
+	}
+	if host == "localhost" || ip != nil {
 		warnings = append(warnings, "A localhost redirect points to the browser computer, not the LXC host. It only works from the same machine or through an SSH local port forward.")
-	} else if u.Scheme != "https" {
-		warnings = append(warnings, "Use HTTPS with a trusted certificate for non-localhost Google OAuth callbacks.")
+	} else {
+		if isPrivateOnlyHostname(host) {
+			return []string{"Google OAuth rejects private hostnames (" + host + "), including .local and single-word names. Use a registered hostname under a domain you own, or localhost through an SSH port forward."}, false
+		}
+		if u.Scheme != "https" {
+			return []string{"Google OAuth requires HTTPS for every callback except localhost. Use https:// with a trusted certificate."}, false
+		}
 	}
 	warnings = append(warnings, "If your Google OAuth app stays in Testing mode, refresh tokens expire after 7 days. Publish to 'In production' for your own account for long-lived offline access.")
 	return warnings, true
@@ -144,6 +170,10 @@ func (m *OAuthManager) StartGoogleAuth(ctx context.Context) (string, error) {
 	cfg, err := m.LoadGoogleConfig(ctx)
 	if err != nil || cfg.ClientID == "" || cfg.RedirectURI == "" {
 		return "", errors.New("configure Google OAuth Client ID and Redirect URI first")
+	}
+	// Configurations saved or imported before stricter validation must not reach Google's error page.
+	if problems, valid := ValidateLANRedirectURI(cfg.RedirectURI); !valid {
+		return "", errors.New(problems[0])
 	}
 	state, verifier := newPKCE()
 	now := time.Now()

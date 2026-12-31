@@ -204,7 +204,7 @@ export function SetupWizardPage({
             <CopyField label="Access Key ID" value={createdKey.accessKeyId} />
             <CopyField label="Secret Access Key (shown once)" value={createdKey.secretKey} />
             <p className="pt-1 text-xs text-text-secondary">
-              Next, connect your personal Google Drive account under <strong>Settings → Connection</strong>.
+              Next, connect your personal Google Drive account under <strong>Settings → Connection</strong>. Google needs an HTTPS hostname or localhost through a port forward, not a LAN IP address. That page shows the steps.
             </p>
             <Button variant="primary" className="w-full" onClick={onFinished}>
               Open dashboard

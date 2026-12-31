@@ -18,6 +18,7 @@ Havnbyte uses the owner's personal Google Cloud OAuth 2.0 Web Application client
 | `https://havnbyte.yourdomain.tld:8080/api/auth/google/callback` | Yes | Yes | **Recommended.** Registered hostname on an owned domain with local DNS/split-horizon pointing to the LXC LAN IP and trusted TLS certificate. No public inbound port forwarding required. |
 | `http://192.168.1.50:8080/...` or `https://192.168.1.50:8080/...` | No | No | Google OAuth Web client rejects raw private IP addresses as authorized redirect URIs. |
 | `http://havnbyte.local:8080/...` | No | No | Google requires a domain with a valid public top-level domain (`.local` is rejected). |
+| `http://<public-hostname>/...` | No | No | Google requires HTTPS for every callback except localhost. |
 | `http://localhost:8080/...` | Yes (special rule) | Only on the same machine | `localhost` redirects back to the **browser's** computer, not the LXC. Only works if using an SSH local port forward or local browser on the container host. |
 
 ### Refresh Token Lifetime Caveat

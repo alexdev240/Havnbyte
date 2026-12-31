@@ -193,6 +193,17 @@ async function main() {
       }
     }
 
+    // 7. A LAN IP callback warns before authorization and still fits at 360px (page is on /settings).
+    await page.locator('#g-redir').fill('http://192.168.1.50:8080/api/auth/google/callback');
+    await page.getByText('Google will not accept this callback.', { exact: false }).waitFor();
+    if (await page.getByRole('button', { name: 'Authorize Google Drive' }).isEnabled()) {
+      throw new Error('Authorize Google Drive must be disabled for a LAN IP callback');
+    }
+    const guideWidth = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (guideWidth > 0) throw new Error(`Callback guidance overflows by ${guideWidth}px at 360px`);
+    await page.getByRole('button', { name: 'Use localhost callback' }).click();
+    await page.getByTestId('google-callback').waitFor();
+
     if (consoleErrors.length > 0 || pageErrors.length > 0 || serverErrors.length > 0) {
       throw new Error(
         `Browser errors detected:\nconsole=${JSON.stringify(consoleErrors)}\npage=${JSON.stringify(pageErrors)}\nhttp5xx=${JSON.stringify(serverErrors)}`,
