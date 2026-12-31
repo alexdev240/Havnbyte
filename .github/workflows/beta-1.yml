@@ -1,0 +1,75 @@
+name: Havnbyte 1.0.0 beta 1
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/beta-1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  beta:
+    if: github.repository == 'alexdev240/Havnbyte' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      SOURCE: 96783917f631551f9981209b5e01b63e1049dff0
+      VER: v1.0.0-beta.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web assets
+        working-directory: web
+        run: npm ci && npm run check
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify Go tests (race & CGO disabled)
+        run: |
+          CGO_ENABLED=1 go test -race -count=1 ./cmd/... ./internal/... ./web
+          CGO_ENABLED=0 go test -count=1 ./cmd/... ./internal/... ./web
+
+      - name: Test Proxmox installer (mocked host CLI & checksums)
+        run: bash scripts/test-installer.sh
+
+      - name: Build reproducible linux/amd64 and linux/arm64 binaries
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/alexdev240/havnbyte/internal/version.Version=$VER -X github.com/alexdev240/havnbyte/internal/version.BuildCommit=${SOURCE::7}"
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "dist/havnbyte-linux-$arch" ./cmd/havnbyte
+          done
+          cp scripts/install-proxmox.sh dist/
+          (cd dist && sha256sum havnbyte-linux-* install-proxmox.sh > SHA256SUMS && sha256sum --check SHA256SUMS)
+      - name: Publish only as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Public beta for disposable testing. Keep your existing backups.** Linux amd64 and arm64 binaries, Proxmox installer and SHA256SUMS are attached. Checksums are unsigned. No automatic updates or stable release designation.
+
+          [Installation and recovery guide](https://havnbyte.com/docs) · [Live test results](https://github.com/alexdev240/Havnbyte/blob/9678391/TESTING.md)
+
+          Use HAVNBYTE_VERSION=v1.0.0-beta.1 with the installer. Review the script and run --dry-run before installation. The default latest URL excludes prereleases.
+
+          AMP 2 manual backups and Coolify database restores were tested. Long AMP uploads may show an error even when stored. Check verification status and test restores. Scheduled pruning, Coolify instance recovery and local CA compatibility need more testing. Large transfers may need retries.
+          NOTES
+          gh release create "$VER" dist/* --target "$SOURCE" --prerelease --latest=false --title "Havnbyte 1.0.0 Beta 1" --notes-file notes.md
+          gh release view "$VER" --json isPrerelease,isDraft,assets --jq 'select(.isPrerelease and (.isDraft | not) and (.assets | length == 4))' | grep -q .
