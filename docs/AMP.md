@@ -1,6 +1,6 @@
 # Using Havnbyte with CubeCoders AMP
 
-> **Status:** `PENDING` live AMP validation (automated AWS SDK v2 and MinIO Go v7 checks pass).
+> **Status:** `PENDING` live AMP validation: a separate disposable AMP installation needs its own licence (automated AWS SDK v2 and MinIO Go v7 checks pass).
 
 ## 1. Create a Bucket and Scoped Key
 1. In Havnbyte, create a bucket named `amp`.

@@ -29,9 +29,34 @@ A row passes only with recorded results. Automated/simulated passes are clearly 
 
 **PASS (automated, local Windows):** every `scripts/check.ps1` step, run as parallel parts rather than through the script: `gofmt`, `go vet`, `go test`, `tsc`, `eslint`, `vitest` (7/7), `vite build` and all three static builds. `internal/mgmt/oauth_test.go` covers accepted and rejected callbacks and checks that authorization stops for a saved LAN IP and sends the exact saved callback otherwise. `web/scripts/e2e-browser.mjs` passed with a new LAN IP warning check at 360px. The SSH port-forward steps have not been tested against a live container.
 
+## Live validation, 2026-12-31 (branch `fix/live-validation-findings`)
+
+Run on disposable guests on PVE 9.3.1: the existing test service (guest A), a second guest made by the installer (guest B) and a separate client VM, with one personal Google Drive. All data was synthetic. No secrets, tokens or Drive IDs were recorded.
+
+| Check | Status | Result |
+| --- | --- | --- |
+| Upgrade of guest A | **PASS (live)** | Clean build of `64a91e7`, then `3efa668` and `7794afb`. Each upgrade checked the binary hash, a cold state backup, health, readiness, the stored Drive authorization and the earlier fixture. |
+| Installer re-run | **PASS (live)** | Unmodified `install-proxmox.sh` made unprivileged guest B in 63 s: dry run, refusal of an existing ID, checksum verified in the container, service user, separate cache volume, file modes, `/healthz` and `/readyz` `200`, unsigned S3 `403`. |
+| Drive authorization | **PASS (live), partly** | A forced refresh returned a new access token, and the fixture downloaded directly from the Drive API matched its SHA-256. LAN IP callback refused in the form. The public HTTPS callback route rejects an invalid state. A full new consent and the client secret rotation are **PENDING**. |
+| 5 GiB interrupted soak (`7794afb`) | **PASS (live)** | boto3, 80 parts of 64 MiB. Client killed at 32 parts and resumed with only the missing 48. Service restarted at 35% of the Drive upload and continued from its saved offset. Restore cut halfway and continued with a range request. SHA-256 matched. The cache was at 33 MB by then, so the restore came from Drive. Peak service RSS 27 MB, cache high-water 5.3 GB, about 110 MB/s client to gateway, 9 MB/s to Drive, 110 MB/s restore. |
+| 50 GiB interrupted soak | **RUNNING** | Same script on guest A. No result yet. |
+| Coolify 4.7.13 database round trip | **PASS (live)** | Fresh isolated Coolify. PostgreSQL 17 with 300,000 rows, a view, an index and a sequence was backed up by Coolify to S3, then restored by Coolify from S3 into a separate empty database. Row content hash, view, sequence and index count matched, and the S3 object matched Coolify's local file. The restore was served from Havnbyte's cache. Coolify instance backup and recovery are **PENDING**. |
+| Fresh guest recovery | **PASS (live)** | Guest B had an empty catalog. The dry run found 3 buckets and 4 objects and changed nothing. The rebuild imported all 4, and the original 64 KiB fixture restored with its original SHA-256. A second rebuild added no duplicates. A fingerprint of every managed Drive file was identical before and after. The stored authorization was copied from guest A instead of repeating Google's consent. |
+| Encrypted export and import | **PASS (live, `e5c2fcc`)** | Into a separate empty instance with another master key: a wrong password and a corrupted archive were refused with no change, then all buckets and keys arrived and Drive worked without a restart. |
+| CubeCoders AMP | **BLOCKED** | A separate AMP installation needs its own licence activation, and none is available for testing. The production AMP server was not used. |
+
+Defects found here and fixed on the branch, each with a regression test that failed first:
+
+- Google rejected the quota request because of a wrong field name, so Drive usage was never shown.
+- A failed Google authorization returned to Settings without its error message.
+- The setup pages showed `localhost` as the S3 endpoint when opened through a LAN IP.
+- Retrying a multipart completion that was still uploading failed with HTTP 500, so a client could report a failed backup although it was being stored.
+- After a configuration import, Drive was shown as connected but failed until the service restarted.
+- Recovery counted Havnbyte's own subfolders as foreign files.
+
 ## Live acceptance run (PARTIAL — remaining items `PENDING`)
 
-Execute remaining checks on disposable resources before tagging a stable `v1.0.0` release:
+This is the full checklist, kept as written before the 2026-12-31 run. The table above records what has passed since. Execute remaining checks on disposable resources before tagging a stable `v1.0.0` release:
 
 1. **Proxmox VE LXC & LAN HTTPS (`PARTIAL`):** On PVE 9.3.1 (unprivileged Debian 12 LXC, separate `local-lvm` cache volume, `6d90f83`), advanced `--dry-run`, LXC creation, SHA-256 verification of staged `linux/amd64` binary via `file://` URLs, non-recursive `chown` workaround, service startup as `havnbyte`, `/healthz` & `/readyz` (`200`), unsigned S3 rejection (`403`), and browser setup step 1 passed. Live evidence reported by Codex (build commit not recorded here): owner setup passed, a bucket and a scoped key were created, HTTPS through a reverse proxy with Cloudflare Access and Pocket ID sign-in worked, and Google Drive showed `Connected (authorized)`. A disposable 64 KiB random fixture passed S3 PUT and GET (HTTP 200, byte-for-byte match). The dashboard reported Verified. With only this fixture’s cache file temporarily moved aside, the dashboard restored the file from Drive. The cache path remained absent through download and the restored SHA-256 matched the original. The cache file was returned and the temporary read/write key was revoked. This tested the earlier installed binary, not the OAuth changes. Cold S3 GET, direct Drive download, fresh catalog recovery and client-specific restores remain untested. Remaining `PENDING`: clean end-to-end re-run of the updated upstream installer (with non-recursive `chown` and corrected dry-run wording), local CA HTTPS/TLS, and offline token refresh & reconnect.
 2. **CubeCoders AMP:** Point AMP at the disposable `amp` bucket (path-style or `--s3-base-domain` virtual-hosted-style), run storage validation, create & restore a game backup to a disposable instance, compare files, and confirm client retention moves deleted files to Drive trash.
