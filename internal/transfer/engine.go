@@ -85,6 +85,8 @@ type Engine struct {
 
 	// Optional test hook to swap Drive adapter at runtime (e.g. after OAuth setup/reconnect).
 	adapterMu sync.RWMutex
+	// Counts Drive connections, so a job can tell that its attempt used an outdated one.
+	driveConnects atomic.Int64
 }
 
 // NewEngine creates a new durable transfer Engine.
@@ -146,6 +148,7 @@ func (e *Engine) SetDriveAdapter(ctx context.Context, a drive.Adapter) {
 	e.drive = a
 	e.adapterMu.Unlock()
 	if a != nil {
+		e.driveConnects.Add(1) // Before resuming: see the auth pause in processJob.
 		_ = e.db.ResumePausedAuthJobs(ctx)
 		e.wake()
 	}

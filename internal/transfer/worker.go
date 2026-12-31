@@ -59,6 +59,7 @@ func (e *Engine) workerLoop(ctx context.Context, workerID string) {
 }
 
 func (e *Engine) processJob(ctx context.Context, job *types.TransferJob) {
+	connects := e.driveConnects.Load()
 	var err error
 	switch job.Kind {
 	case "upload":
@@ -91,6 +92,13 @@ func (e *Engine) processJob(ctx context.Context, job *types.TransferJob) {
 	// Handle auth or quota pause cleanly without burning retry attempts.
 	if errors.Is(err, types.ErrDriveAuth) {
 		_ = e.db.UpdateJobState(ctx, job.ID, types.JobPausedAuth, job.BytesDone, 0, err.Error())
+		// Drive was reconnected during this attempt. That resume may have run before the pause
+		// above, and nothing else would wake the job, so queue it again here.
+		if e.driveConnects.Load() != connects {
+			_ = e.db.RetryJobNow(ctx, job.ID) // Not found means that the resume already queued it.
+			e.wake()
+			return
+		}
 		e.recordIncident(ctx, "drive:auth", "auth", "critical", "Google Drive authorization required", err.Error(), job.BucketID, job.ObjectKey)
 		e.emit("transfer.paused", map[string]any{"jobId": job.ID, "reason": "auth", "error": err.Error()})
 		e.notifyWaiter(job.ID, err)

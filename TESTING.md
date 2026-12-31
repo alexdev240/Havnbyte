@@ -53,6 +53,7 @@ Defects found here and fixed on the branch, each with a regression test that fai
 - Retrying a multipart completion that was still uploading failed with HTTP 500, so a client could report a failed backup although it was being stored.
 - After a configuration import, Drive was shown as connected but failed until the service restarted.
 - Recovery counted Havnbyte's own subfolders as foreign files.
+- An upload that failed with the old Google authorization just as Drive was reconnected stayed paused until the next reconnect or a manual retry. Found through an intermittent CI failure, not seen live.
 
 ## Live acceptance run (PARTIAL — remaining items `PENDING`)
 

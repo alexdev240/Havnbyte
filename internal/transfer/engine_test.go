@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/alexdev240/havnbyte/internal/catalog"
 	"github.com/alexdev240/havnbyte/internal/crypto"
+	"github.com/alexdev240/havnbyte/internal/drive"
 	"github.com/alexdev240/havnbyte/internal/drive/fakedrive"
 	"github.com/alexdev240/havnbyte/internal/drive/google"
 	"github.com/alexdev240/havnbyte/internal/s3gw"
@@ -126,6 +128,13 @@ func (e *testEnv) s3Client() *s3.Client {
 	})
 }
 
+func (e *testEnv) driveClient() drive.Adapter {
+	return google.NewClient(google.Options{
+		BaseURL:       e.drvSrv.URL(),
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+	})
+}
+
 func sha256Hex(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
@@ -192,18 +201,48 @@ func TestRemoteAndLocalAckVerticalSlice(t *testing.T) {
 		t.Fatal("local-ack GET mismatch")
 	}
 
-	// Restore Drive auth and wake paused jobs.
+	// Restore Drive auth and reconnect as the OAuth callback does. The first attempt may still be failing.
 	loc.drvSrv.Faults.AuthRevoked = false
-	_ = loc.db.ResumePausedAuthJobs(ctx)
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		g, _, _ := loc.db.GetCurrentGeneration(ctx, loc.bucket.ID, "fast.zip")
-		if g != nil && g.State == types.GenVerified {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	loc.eng.SetDriveAdapter(ctx, loc.driveClient())
+	waitVerified(t, loc, "fast.zip")
+}
+
+// revokedAdapter holds its first folder call until released, then reports lost authorization.
+type revokedAdapter struct {
+	drive.Adapter
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (a *revokedAdapter) EnsureFolder(context.Context, string, string, map[string]string) (*drive.File, error) {
+	a.once.Do(func() { close(a.entered) })
+	<-a.release
+	return nil, types.ErrDriveAuth
+}
+
+// A job that fails with the old authorization after Drive was reconnected must not stay paused:
+// the reconnect has already resumed paused jobs and nothing would wake this one again.
+func TestReconnectDuringFailingUploadResumesJob(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeLocal, nil)
+	revoked := &revokedAdapter{entered: make(chan struct{}), release: make(chan struct{})}
+	env.eng.SetDriveAdapter(ctx, revoked)
+
+	if _, err := env.s3Client().PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("amp"), Key: aws.String("reconnect.zip"), Body: bytes.NewReader([]byte("payload")),
+	}); err != nil {
+		t.Fatalf("PutObject: %v", err)
 	}
-	t.Fatal("local_only object did not promote to verified after Drive recovery")
+	select {
+	case <-revoked.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	env.eng.SetDriveAdapter(ctx, env.driveClient())
+	close(revoked.release)
+
+	waitVerified(t, env, "reconnect.zip")
 }
 
 func TestResumableDropDigestFaultAndReadBackFallback(t *testing.T) {
