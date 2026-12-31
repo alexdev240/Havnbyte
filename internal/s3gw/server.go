@@ -787,6 +787,8 @@ func (s *Server) writeBackendError(w http.ResponseWriter, err error, resource, r
 		writeXMLError(w, http.StatusInsufficientStorage, "QuotaExceeded", "Google Drive storage quota exceeded.", resource, reqID)
 	case errors.Is(err, types.ErrDriveAuth), errors.Is(err, types.ErrDriveUnavailable), errors.Is(err, types.ErrCacheUnavailable), errors.Is(err, types.ErrClientTimeout):
 		writeXMLError(w, http.StatusServiceUnavailable, "ServiceUnavailable", err.Error(), resource, reqID)
+	case errors.Is(err, types.ErrConflict):
+		writeXMLError(w, http.StatusConflict, "OperationAborted", err.Error(), resource, reqID)
 	case errors.Is(err, ErrBadSignature):
 		writeXMLError(w, http.StatusForbidden, "SignatureDoesNotMatch", "Payload signature mismatch.", resource, reqID)
 	case errors.Is(err, types.ErrChecksumMismatch):

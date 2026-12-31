@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
@@ -647,4 +648,46 @@ func waitVerified(t *testing.T, env *testEnv, key string) {
 		time.Sleep(40 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s to reach verified state", key)
+}
+
+// A client whose completion call timed out, or whose gateway restarted, retries it. The retry must
+// follow the queued job instead of failing, and must not succeed before Drive has verified the bytes.
+func TestCompleteMultipartRetryReattachesToQueuedJob(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeRemote, nil)
+	key := "Minecraft/retry.zip"
+	uid, err := env.eng.CreateMultipartUpload(ctx, "amp", key, "application/zip", nil)
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload: %v", err)
+	}
+	payload := bytes.Repeat([]byte("r"), 700*1024)
+	p, err := env.eng.UploadPart(ctx, "amp", key, uid, 1, int64(len(payload)), bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("UploadPart: %v", err)
+	}
+	parts := []s3gw.CompletePart{{PartNumber: 1, ETag: p.ETag}}
+
+	env.drvSrv.Faults.AuthRevoked = true
+	if _, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts); !errors.Is(err, types.ErrDriveAuth) {
+		t.Fatalf("first completion: want ErrDriveAuth, got %v", err)
+	}
+	if _, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts); !errors.Is(err, types.ErrDriveAuth) {
+		t.Fatalf("retry while paused must report the job's state, got %v", err)
+	}
+
+	env.drvSrv.Faults.AuthRevoked = false
+	if err := env.db.ResumePausedAuthJobs(ctx); err != nil {
+		t.Fatalf("ResumePausedAuthJobs: %v", err)
+	}
+	meta, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts)
+	if err != nil {
+		t.Fatalf("retry after recovery: %v", err)
+	}
+	if meta.State != types.GenVerified || meta.SHA256Hex != sha256Hex(payload) || meta.Size != int64(len(payload)) {
+		t.Fatalf("retry succeeded without a verified object: %+v", meta)
+	}
+	var jobs int
+	if err := env.db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM transfer_jobs WHERE upload_id = ?;", uid).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("retries must reuse one upload job, got %d (err %v)", jobs, err)
+	}
 }

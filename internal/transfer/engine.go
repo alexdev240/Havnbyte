@@ -762,7 +762,7 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 		}
 	}
 	if u.State == "completing" {
-		return nil, fmt.Errorf("%w: multipart upload is already completing", types.ErrConflict)
+		return e.reattachMultipart(ctx, u)
 	}
 	if u.State != "open" {
 		return nil, fmt.Errorf("%w: upload", types.ErrNotFound)
@@ -851,7 +851,48 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 
 	waitCh := e.registerWaiter(job.ID)
 	e.wake()
+	return e.awaitMultipart(ctx, job.ID, gen.ID, waitCh)
+}
 
+// reattachMultipart follows the job of a completion that was already accepted, so a client that
+// retries after a timeout or a gateway restart gets the real outcome instead of an error.
+// The caller holds the per-upload lock, so a job never has two waiters.
+func (e *Engine) reattachMultipart(ctx context.Context, u *catalog.MultipartUploadRecord) (*s3gw.ObjectMeta, error) {
+	var jobID string
+	if err := e.db.SQL().QueryRowContext(ctx,
+		"SELECT id FROM transfer_jobs WHERE upload_id = ? AND generation_id = ? ORDER BY created_at DESC LIMIT 1;",
+		u.UploadID, u.CompletedGenerationID,
+	).Scan(&jobID); err != nil {
+		return nil, fmt.Errorf("%w: multipart upload has no transfer job", types.ErrConflict)
+	}
+	// Register before reading any state so a job that finishes in between is not missed.
+	waitCh := e.registerWaiter(jobID)
+	var state, lastErr string
+	if err := e.db.SQL().QueryRowContext(ctx,
+		"SELECT state, last_error FROM transfer_jobs WHERE id = ?;", jobID,
+	).Scan(&state, &lastErr); err != nil {
+		e.unregisterWaiter(jobID)
+		return nil, err
+	}
+	switch state {
+	case string(types.JobCompleted):
+		e.unregisterWaiter(jobID)
+		return e.multipartResult(ctx, u.CompletedGenerationID)
+	case string(types.JobPausedAuth):
+		e.unregisterWaiter(jobID)
+		return nil, fmt.Errorf("%w: %s", types.ErrDriveAuth, lastErr)
+	case string(types.JobPausedCapacity):
+		e.unregisterWaiter(jobID)
+		return nil, fmt.Errorf("%w: %s", types.ErrDriveQuota, lastErr)
+	case string(types.JobFailed):
+		e.unregisterWaiter(jobID)
+		return nil, fmt.Errorf("%w: %s", types.ErrDriveUnavailable, lastErr)
+	}
+	e.wake()
+	return e.awaitMultipart(ctx, jobID, u.CompletedGenerationID, waitCh)
+}
+
+func (e *Engine) awaitMultipart(ctx context.Context, jobID, genID string, waitCh <-chan error) (*s3gw.ObjectMeta, error) {
 	timer := time.NewTimer(e.remoteAckTimeout)
 	defer timer.Stop()
 	select {
@@ -859,24 +900,27 @@ func (e *Engine) CompleteMultipartUpload(ctx context.Context, bucket, key, uploa
 		if jobErr != nil {
 			return nil, jobErr
 		}
-		updated, err := e.db.GetGenerationByID(ctx, gen.ID)
-		if err != nil {
-			return nil, err
-		}
-		return &s3gw.ObjectMeta{
-			Key: key, Size: updated.SizeBytes, ETag: updated.ETag, SHA256Hex: updated.SHA256Hex,
-			ContentType: updated.ContentType, LastModified: time.Unix(updated.UpdatedAt, 0).UTC(),
-			Metadata: updated.Metadata, State: updated.State,
-		}, nil
+		return e.multipartResult(ctx, genID)
 	case <-timer.C:
-		e.unregisterWaiter(job.ID)
-		return nil, fmt.Errorf("%w: multipart upload queued as job %s", types.ErrClientTimeout, job.ID)
+		e.unregisterWaiter(jobID)
+		return nil, fmt.Errorf("%w: multipart upload queued as job %s", types.ErrClientTimeout, jobID)
 	case <-ctx.Done():
-		e.unregisterWaiter(job.ID)
-		return nil, fmt.Errorf("%w: client cancelled while multipart upload %s remains queued", types.ErrClientTimeout, job.ID)
+		e.unregisterWaiter(jobID)
+		return nil, fmt.Errorf("%w: client cancelled while multipart upload %s remains queued", types.ErrClientTimeout, jobID)
 	}
 }
 
+func (e *Engine) multipartResult(ctx context.Context, genID string) (*s3gw.ObjectMeta, error) {
+	gen, err := e.db.GetGenerationByID(ctx, genID)
+	if err != nil {
+		return nil, err
+	}
+	return &s3gw.ObjectMeta{
+		Key: gen.Key, Size: gen.SizeBytes, ETag: gen.ETag, SHA256Hex: gen.SHA256Hex,
+		ContentType: gen.ContentType, LastModified: time.Unix(gen.UpdatedAt, 0).UTC(),
+		Metadata: gen.Metadata, State: gen.State,
+	}, nil
+}
 func (e *Engine) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error {
 	b, err := e.db.GetBucketByName(ctx, bucket)
 	if err != nil {
