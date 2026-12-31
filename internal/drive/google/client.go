@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,8 @@ type TokenProvider func(ctx context.Context) (string, error)
 type Client struct {
 	baseURL       string
 	httpClient    *http.Client
+	streamClient  *http.Client // For file contents: no total time limit, see stallGuard.
+	stallTimeout  time.Duration
 	tokenProvider TokenProvider
 }
 
@@ -37,6 +40,8 @@ type Options struct {
 	BaseURL       string
 	HTTPClient    *http.Client
 	TokenProvider TokenProvider
+	// StallTimeout ends a chunk upload or download that moves no bytes for this long.
+	StallTimeout time.Duration
 }
 
 // NewClient constructs a Drive v3 client.
@@ -49,11 +54,17 @@ func NewClient(opts Options) *Client {
 	if hc == nil {
 		hc = &http.Client{Timeout: 5 * time.Minute}
 	}
+	stream := *hc
+	stream.Timeout = 0
+	stall := opts.StallTimeout
+	if stall <= 0 {
+		stall = 5 * time.Minute
+	}
 	tp := opts.TokenProvider
 	if tp == nil {
 		tp = func(context.Context) (string, error) { return "", types.ErrDriveAuth }
 	}
-	return &Client{baseURL: base, httpClient: hc, tokenProvider: tp}
+	return &Client{baseURL: base, httpClient: hc, streamClient: &stream, stallTimeout: stall, tokenProvider: tp}
 }
 
 func (c *Client) authHeader(ctx context.Context, req *http.Request) error {
@@ -325,6 +336,13 @@ func (c *Client) ProbeUploadOffset(ctx context.Context, sessionURI string, total
 }
 
 func (c *Client) UploadChunk(ctx context.Context, sessionURI string, startOffset int64, body io.Reader, chunkLen, totalSize int64) (drive.ChunkResult, error) {
+	ctx, guard := newStallGuard(ctx, c.stallTimeout)
+	defer guard.close()
+	if chunkLen > 0 {
+		body = &guardedUpload{r: body, g: guard}
+	} else {
+		body = nil // Sends Content-Length: 0 instead of a chunked empty body.
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, sessionURI, body)
 	if err != nil {
 		return drive.ChunkResult{}, err
@@ -343,8 +361,11 @@ func (c *Client) UploadChunk(ctx context.Context, sessionURI string, startOffset
 	if err := c.authHeader(ctx, req); err != nil {
 		return drive.ChunkResult{}, err
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.streamClient.Do(req)
 	if err != nil {
+		if errors.Is(context.Cause(ctx), errStalled) {
+			err = errStalled
+		}
 		return drive.ChunkResult{}, fmt.Errorf("%w: %v", types.ErrDriveUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -388,6 +409,13 @@ func parseRangeCommitted(rangeHdr string) int64 {
 
 func (c *Client) Download(ctx context.Context, fileID string, rangeStart, rangeEnd int64) (io.ReadCloser, int64, error) {
 	u := c.baseURL + "/drive/v3/files/" + url.PathEscape(fileID) + "?alt=media"
+	ctx, guard := newStallGuard(ctx, c.stallTimeout)
+	streaming := false
+	defer func() {
+		if !streaming {
+			guard.close()
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, 0, err
@@ -405,7 +433,7 @@ func (c *Client) Download(ctx context.Context, fileID string, rangeStart, rangeE
 	if err := c.authHeader(ctx, req); err != nil {
 		return nil, 0, err
 	}
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.streamClient.Do(req)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: %v", types.ErrDriveUnavailable, err)
 	}
@@ -414,7 +442,9 @@ func (c *Client) Download(ctx context.Context, fileID string, rangeStart, rangeE
 		_ = resp.Body.Close()
 		return nil, 0, err
 	}
-	return resp.Body, resp.ContentLength, nil
+	streaming = true
+	guard.timer.Stop()
+	return &guardedDownload{rc: resp.Body, g: guard, ctx: ctx}, resp.ContentLength, nil
 }
 
 func (c *Client) UpdateAppProperties(ctx context.Context, fileID string, props map[string]string) (*drive.File, error) {

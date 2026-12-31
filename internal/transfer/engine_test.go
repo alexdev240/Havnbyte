@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,6 +98,7 @@ func newTestEnv(t *testing.T, ackMode types.AckMode, existingDrive *fakedrive.Se
 		RemoteAckTimeout: 5 * time.Second,
 		PollInterval:     30 * time.Millisecond,
 		MaxConcurrency:   2,
+		JobLease:         2 * time.Second,
 	})
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -243,6 +245,38 @@ func TestReconnectDuringFailingUploadResumesJob(t *testing.T) {
 	close(revoked.release)
 
 	waitVerified(t, env, "reconnect.zip")
+}
+
+// slowChunkAdapter counts uploads of the 7-byte test object, not the recovery manifest, and holds the first chunk longer than the job lease.
+type slowChunkAdapter struct {
+	drive.Adapter
+	hold   time.Duration
+	chunks atomic.Int32
+}
+
+func (a *slowChunkAdapter) UploadChunk(ctx context.Context, uri string, off int64, body io.Reader, n, total int64) (drive.ChunkResult, error) {
+	if total == 7 && a.chunks.Add(1) == 1 {
+		time.Sleep(a.hold)
+	}
+	return a.Adapter.UploadChunk(ctx, uri, off, body, n, total)
+}
+
+// One slow chunk must not let a second worker take over a job that is still running.
+func TestSlowChunkKeepsJobLease(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeLocal, nil)
+	slow := &slowChunkAdapter{Adapter: env.driveClient(), hold: 4 * time.Second}
+	env.eng.SetDriveAdapter(ctx, slow)
+	if _, err := env.s3Client().PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("amp"), Key: aws.String("slow.zip"), Body: bytes.NewReader([]byte("payload")),
+	}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	time.Sleep(slow.hold)
+	waitVerified(t, env, "slow.zip")
+	if n := slow.chunks.Load(); n != 1 {
+		t.Fatalf("job was taken over while running: %d chunk uploads", n)
+	}
 }
 
 func TestResumableDropDigestFaultAndReadBackFallback(t *testing.T) {

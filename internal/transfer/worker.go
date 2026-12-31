@@ -43,7 +43,7 @@ func (e *Engine) workerLoop(ctx context.Context, workerID string) {
 			if ctx.Err() != nil {
 				return
 			}
-			job, err := e.db.ClaimNextJob(ctx, workerID, e.nowFn().Unix(), 120)
+			job, err := e.db.ClaimNextJob(ctx, workerID, e.nowFn().Unix(), e.leaseSeconds)
 			if err != nil || job == nil {
 				break
 			}
@@ -60,6 +60,7 @@ func (e *Engine) workerLoop(ctx context.Context, workerID string) {
 
 func (e *Engine) processJob(ctx context.Context, job *types.TransferJob) {
 	connects := e.driveConnects.Load()
+	stopLease := e.holdJobLease(ctx, job.ID)
 	var err error
 	switch job.Kind {
 	case "upload":
@@ -71,6 +72,8 @@ func (e *Engine) processJob(ctx context.Context, job *types.TransferJob) {
 	default:
 		err = fmt.Errorf("%w: unknown job kind %s", types.ErrUnsupported, job.Kind)
 	}
+
+	stopLease()
 
 	e.activeRatesMu.Lock()
 	delete(e.activeJobRates, job.ID)
@@ -132,6 +135,30 @@ func (e *Engine) processJob(ctx context.Context, job *types.TransferJob) {
 		"Backup upload failed", fmt.Sprintf("%s: %v", job.ObjectKey, err), job.BucketID, job.ObjectKey)
 	e.emit("transfer.failed", map[string]any{"jobId": job.ID, "error": err.Error()})
 	e.notifyWaiter(job.ID, err)
+}
+
+// holdJobLease renews the lease until the returned function is called. A slow chunk or a long
+// read-back can outlast the lease, and another worker would then start the same job.
+func (e *Engine) holdJobLease(ctx context.Context, jobID string) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(time.Duration(e.leaseSeconds) * time.Second / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				_ = e.db.ExtendJobLease(ctx, jobID, e.nowFn().Unix(), e.leaseSeconds)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 func (e *Engine) runTrashJob(ctx context.Context, job *types.TransferJob) error {
@@ -314,7 +341,7 @@ func (e *Engine) runUploadJob(ctx context.Context, job *types.TransferJob, isMul
 		}
 		job.BytesDone = offset
 		_ = e.db.SaveResumableSession(ctx, e.kr, job.ID, sessionURI, gen.SHA256Hex, totalSize, offset)
-		_ = e.db.RenewJobLease(ctx, job.ID, e.nowFn().Unix(), 120, offset)
+		_ = e.db.RenewJobLease(ctx, job.ID, e.nowFn().Unix(), e.leaseSeconds, offset)
 
 		elapsed := e.nowFn().Sub(startTime).Seconds()
 		rate := int64(0)

@@ -54,6 +54,8 @@ Defects found here and fixed on the branch, each with a regression test that fai
 - After a configuration import, Drive was shown as connected but failed until the service restarted.
 - Recovery counted Havnbyte's own subfolders as foreign files.
 - An upload that failed with the old Google authorization just as Drive was reconnected stayed paused until the next reconnect or a manual retry. Found through an intermittent CI failure, not seen live.
+- A Drive download or upload chunk that took longer than five minutes was cut off even while data was still moving. Transfers now fail only when no data moves for five minutes. Found in code review, not seen live.
+- One chunk that took longer than the two-minute job reservation let a second worker start the same upload. The reservation is now renewed while the job runs. Found in code review, not seen live.
 
 ## Live acceptance run (PARTIAL — remaining items `PENDING`)
 

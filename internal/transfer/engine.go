@@ -41,6 +41,7 @@ type Options struct {
 	RootFolderName   string
 	GlobalQuotaBytes int64
 	MaxConcurrency   int
+	JobLease         time.Duration
 	EventSink        EventSink
 	IncidentSink     IncidentSink
 	Clock            func() time.Time
@@ -59,6 +60,7 @@ type Engine struct {
 	rootFolderName   string
 	globalQuotaBytes int64
 	maxConcurrency   int
+	leaseSeconds     int64
 	uploadLimitBps   atomic.Int64
 	downloadLimitBps atomic.Int64
 	eventSink        EventSink
@@ -115,6 +117,10 @@ func NewEngine(opts Options) *Engine {
 	if conc <= 0 {
 		conc = 2
 	}
+	lease := int64(opts.JobLease / time.Second)
+	if lease <= 0 {
+		lease = 120
+	}
 	nowFn := opts.Clock
 	if nowFn == nil {
 		nowFn = time.Now
@@ -130,6 +136,7 @@ func NewEngine(opts Options) *Engine {
 		rootFolderName:   rootName,
 		globalQuotaBytes: opts.GlobalQuotaBytes,
 		maxConcurrency:   conc,
+		leaseSeconds:     lease,
 		eventSink:        opts.EventSink,
 		incidentSink:     opts.IncidentSink,
 		nowFn:            nowFn,
