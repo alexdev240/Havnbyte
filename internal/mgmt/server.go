@@ -1061,6 +1061,11 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request, sess
 		writeAPIError(w, http.StatusBadRequest, "import_failed", err.Error())
 		return
 	}
+	// The archive may carry a Drive authorization: use it now instead of after the next restart.
+	s.oauth.forgetAccessToken()
+	if cfg, cfgErr := s.oauth.LoadGoogleConfig(r.Context()); cfgErr == nil && cfg.RefreshToken != "" && s.engine != nil {
+		s.engine.SetDriveAdapter(r.Context(), google.NewClient(google.Options{TokenProvider: s.oauth.TokenProvider}))
+	}
 	s.db.RecordAudit(r.Context(), "owner", sess.Username, "config.import", "export", "encrypted", "ok", map[string]any{"buckets": len(bundle.Buckets)})
 	writeAPIJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,

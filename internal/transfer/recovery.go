@@ -209,6 +209,10 @@ func (e *Engine) DiscoverFromDrive(ctx context.Context, dryRun bool) (*Discovery
 			if ch.MimeType == drive.FolderMIME && ch.AppProperties["hb_state"] == "bucket" {
 				subChildren, _ := drv.ListChildren(ctx, ch.ID, false)
 				for _, sc := range subChildren {
+					// Havnbyte creates the folders of nested keys without app properties.
+					if sc.MimeType == drive.FolderMIME {
+						continue
+					}
 					if sc.MimeType == drive.ShortcutMIME || sc.AppProperties["hb_v"] != drive.AppPropSchemaVersion {
 						report.ForeignIgnored++
 					}

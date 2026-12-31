@@ -236,6 +236,13 @@ func (m *OAuthManager) CompleteGoogleAuth(ctx context.Context, state, code strin
 	return cfg, nil
 }
 
+// forgetAccessToken drops the cached access token after the stored authorization was replaced.
+func (m *OAuthManager) forgetAccessToken() {
+	m.mu.Lock()
+	m.cachedToken, m.cachedExpiry = "", time.Time{}
+	m.mu.Unlock()
+}
+
 // TokenProvider returns a fresh Google OAuth access token for Drive API requests.
 func (m *OAuthManager) TokenProvider(ctx context.Context) (string, error) {
 	m.mu.Lock()

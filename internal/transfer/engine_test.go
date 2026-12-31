@@ -406,8 +406,12 @@ func TestFreshInstallDiscoveryAndMissingReconciliation(t *testing.T) {
 
 	// Dry run first.
 	dry, err := freshEng.DiscoverFromDrive(ctx, true)
-	if err != nil || !dry.ManifestUsed || dry.ObjectsFound != 1 || dry.ForeignIgnored < 1 {
+	if err != nil || !dry.ManifestUsed || dry.ObjectsFound != 1 {
 		t.Fatalf("dry discovery unexpected: %+v err=%v", dry, err)
+	}
+	// Only the manual note is foreign; the folders Havnbyte made for the nested key are not.
+	if dry.ForeignIgnored != 1 {
+		t.Fatalf("ForeignIgnored = %d, want 1", dry.ForeignIgnored)
 	}
 	// Apply rebuild.
 	applied, err := freshEng.DiscoverFromDrive(ctx, false)
