@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 
 	"github.com/alexdev240/havnbyte/internal/catalog"
 	"github.com/alexdev240/havnbyte/internal/crypto"
+	"github.com/alexdev240/havnbyte/internal/drive"
 	"github.com/alexdev240/havnbyte/internal/drive/fakedrive"
 	"github.com/alexdev240/havnbyte/internal/drive/google"
 	"github.com/alexdev240/havnbyte/internal/s3gw"
@@ -94,6 +98,7 @@ func newTestEnv(t *testing.T, ackMode types.AckMode, existingDrive *fakedrive.Se
 		RemoteAckTimeout: 5 * time.Second,
 		PollInterval:     30 * time.Millisecond,
 		MaxConcurrency:   2,
+		JobLease:         2 * time.Second,
 	})
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -122,6 +127,13 @@ func (e *testEnv) s3Client() *s3.Client {
 		BaseEndpoint: aws.String(e.s3Srv.URL),
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider(e.ak, e.sk, ""),
+	})
+}
+
+func (e *testEnv) driveClient() drive.Adapter {
+	return google.NewClient(google.Options{
+		BaseURL:       e.drvSrv.URL(),
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
 	})
 }
 
@@ -191,18 +203,80 @@ func TestRemoteAndLocalAckVerticalSlice(t *testing.T) {
 		t.Fatal("local-ack GET mismatch")
 	}
 
-	// Restore Drive auth and wake paused jobs.
+	// Restore Drive auth and reconnect as the OAuth callback does. The first attempt may still be failing.
 	loc.drvSrv.Faults.AuthRevoked = false
-	_ = loc.db.ResumePausedAuthJobs(ctx)
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		g, _, _ := loc.db.GetCurrentGeneration(ctx, loc.bucket.ID, "fast.zip")
-		if g != nil && g.State == types.GenVerified {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
+	loc.eng.SetDriveAdapter(ctx, loc.driveClient())
+	waitVerified(t, loc, "fast.zip")
+}
+
+// revokedAdapter holds its first folder call until released, then reports lost authorization.
+type revokedAdapter struct {
+	drive.Adapter
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (a *revokedAdapter) EnsureFolder(context.Context, string, string, map[string]string) (*drive.File, error) {
+	a.once.Do(func() { close(a.entered) })
+	<-a.release
+	return nil, types.ErrDriveAuth
+}
+
+// A job that fails with the old authorization after Drive was reconnected must not stay paused:
+// the reconnect has already resumed paused jobs and nothing would wake this one again.
+func TestReconnectDuringFailingUploadResumesJob(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeLocal, nil)
+	revoked := &revokedAdapter{entered: make(chan struct{}), release: make(chan struct{})}
+	env.eng.SetDriveAdapter(ctx, revoked)
+
+	if _, err := env.s3Client().PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("amp"), Key: aws.String("reconnect.zip"), Body: bytes.NewReader([]byte("payload")),
+	}); err != nil {
+		t.Fatalf("PutObject: %v", err)
 	}
-	t.Fatal("local_only object did not promote to verified after Drive recovery")
+	select {
+	case <-revoked.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upload did not start")
+	}
+	env.eng.SetDriveAdapter(ctx, env.driveClient())
+	close(revoked.release)
+
+	waitVerified(t, env, "reconnect.zip")
+}
+
+// slowChunkAdapter counts uploads of the 7-byte test object, not the recovery manifest, and holds the first chunk longer than the job lease.
+type slowChunkAdapter struct {
+	drive.Adapter
+	hold   time.Duration
+	chunks atomic.Int32
+}
+
+func (a *slowChunkAdapter) UploadChunk(ctx context.Context, uri string, off int64, body io.Reader, n, total int64) (drive.ChunkResult, error) {
+	if total == 7 && a.chunks.Add(1) == 1 {
+		time.Sleep(a.hold)
+	}
+	return a.Adapter.UploadChunk(ctx, uri, off, body, n, total)
+}
+
+// One slow chunk must not let a second worker take over a job that is still running.
+func TestSlowChunkKeepsJobLease(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeLocal, nil)
+	slow := &slowChunkAdapter{Adapter: env.driveClient(), hold: 4 * time.Second}
+	env.eng.SetDriveAdapter(ctx, slow)
+	if _, err := env.s3Client().PutObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String("amp"), Key: aws.String("slow.zip"), Body: bytes.NewReader([]byte("payload")),
+	}); err != nil {
+		t.Fatalf("PutObject: %v", err)
+	}
+	time.Sleep(slow.hold)
+	waitVerified(t, env, "slow.zip")
+	if n := slow.chunks.Load(); n != 1 {
+		t.Fatalf("job was taken over while running: %d chunk uploads", n)
+	}
 }
 
 func TestResumableDropDigestFaultAndReadBackFallback(t *testing.T) {
@@ -405,8 +479,12 @@ func TestFreshInstallDiscoveryAndMissingReconciliation(t *testing.T) {
 
 	// Dry run first.
 	dry, err := freshEng.DiscoverFromDrive(ctx, true)
-	if err != nil || !dry.ManifestUsed || dry.ObjectsFound != 1 || dry.ForeignIgnored < 1 {
+	if err != nil || !dry.ManifestUsed || dry.ObjectsFound != 1 {
 		t.Fatalf("dry discovery unexpected: %+v err=%v", dry, err)
+	}
+	// Only the manual note is foreign; the folders Havnbyte made for the nested key are not.
+	if dry.ForeignIgnored != 1 {
+		t.Fatalf("ForeignIgnored = %d, want 1", dry.ForeignIgnored)
 	}
 	// Apply rebuild.
 	applied, err := freshEng.DiscoverFromDrive(ctx, false)
@@ -647,4 +725,46 @@ func waitVerified(t *testing.T, env *testEnv, key string) {
 		time.Sleep(40 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s to reach verified state", key)
+}
+
+// A client whose completion call timed out, or whose gateway restarted, retries it. The retry must
+// follow the queued job instead of failing, and must not succeed before Drive has verified the bytes.
+func TestCompleteMultipartRetryReattachesToQueuedJob(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, types.AckModeRemote, nil)
+	key := "Minecraft/retry.zip"
+	uid, err := env.eng.CreateMultipartUpload(ctx, "amp", key, "application/zip", nil)
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload: %v", err)
+	}
+	payload := bytes.Repeat([]byte("r"), 700*1024)
+	p, err := env.eng.UploadPart(ctx, "amp", key, uid, 1, int64(len(payload)), bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("UploadPart: %v", err)
+	}
+	parts := []s3gw.CompletePart{{PartNumber: 1, ETag: p.ETag}}
+
+	env.drvSrv.Faults.AuthRevoked = true
+	if _, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts); !errors.Is(err, types.ErrDriveAuth) {
+		t.Fatalf("first completion: want ErrDriveAuth, got %v", err)
+	}
+	if _, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts); !errors.Is(err, types.ErrDriveAuth) {
+		t.Fatalf("retry while paused must report the job's state, got %v", err)
+	}
+
+	env.drvSrv.Faults.AuthRevoked = false
+	if err := env.db.ResumePausedAuthJobs(ctx); err != nil {
+		t.Fatalf("ResumePausedAuthJobs: %v", err)
+	}
+	meta, err := env.eng.CompleteMultipartUpload(ctx, "amp", key, uid, parts)
+	if err != nil {
+		t.Fatalf("retry after recovery: %v", err)
+	}
+	if meta.State != types.GenVerified || meta.SHA256Hex != sha256Hex(payload) || meta.Size != int64(len(payload)) {
+		t.Fatalf("retry succeeded without a verified object: %+v", meta)
+	}
+	var jobs int
+	if err := env.db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM transfer_jobs WHERE upload_id = ?;", uid).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("retries must reuse one upload job, got %d (err %v)", jobs, err)
+	}
 }

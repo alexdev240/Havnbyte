@@ -1116,6 +1116,14 @@ func (d *DB) RenewJobLease(ctx context.Context, jobID string, nowUnix, leaseSeco
 	return err
 }
 
+// ExtendJobLease keeps a running job reserved without touching its progress.
+func (d *DB) ExtendJobLease(ctx context.Context, jobID string, nowUnix, leaseSeconds int64) error {
+	_, err := d.sql.ExecContext(ctx, `
+		UPDATE transfer_jobs SET lease_expires_at = ? WHERE id = ? AND state IN ('uploading','verifying');
+	`, nowUnix+leaseSeconds, jobID)
+	return err
+}
+
 func (d *DB) UpdateJobState(ctx context.Context, jobID string, state types.JobState, bytesDone int64, nextRetryAt int64, lastErr string) error {
 	now := time.Now().Unix()
 	var compAt sql.NullInt64

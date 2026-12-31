@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -219,6 +220,26 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// advertisedS3Endpoint returns the S3 URL to show the owner. The default is localhost, which is
+// useless to S3 clients on other machines, so a dashboard opened by LAN IP shows that IP instead.
+// A proxy hostname may not reach the S3 port, so it is never guessed.
+func (s *Server) advertisedS3Endpoint(r *http.Request) string {
+	u, err := url.Parse(s.s3Endpoint)
+	if err != nil || u.Hostname() != "localhost" {
+		return s.s3Endpoint
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return s.s3Endpoint
+	}
+	u.Host = net.JoinHostPort(ip.String(), u.Port())
+	return u.String()
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeAPIJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
@@ -266,7 +287,7 @@ func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 		"driveConnected":  gCfg.RefreshToken != "",
 		"bucketCount":     len(buckets),
 		"accessKeyCount":  len(keys),
-		"s3Endpoint":      s.s3Endpoint,
+		"s3Endpoint":      s.advertisedS3Endpoint(r),
 		"version":         version.Version,
 	})
 }
@@ -498,7 +519,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request, _ *Sessi
 		"openIncidents":    openInc,
 		"recentBackups":    recent,
 		"bucketCount":      len(buckets),
-		"s3Endpoint":       s.s3Endpoint,
+		"s3Endpoint":       s.advertisedS3Endpoint(r),
 		"uptimeSeconds":    int64(time.Since(s.startedAt).Seconds()),
 	})
 }
@@ -839,7 +860,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, _ *Se
 			"boundSubject": oCfg.BoundSubject,
 			"displayName":  oCfg.DisplayName,
 		},
-		"s3Endpoint": s.s3Endpoint,
+		"s3Endpoint": s.advertisedS3Endpoint(r),
 	})
 }
 
@@ -1039,6 +1060,11 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request, sess
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "import_failed", err.Error())
 		return
+	}
+	// The archive may carry a Drive authorization: use it now instead of after the next restart.
+	s.oauth.forgetAccessToken()
+	if cfg, cfgErr := s.oauth.LoadGoogleConfig(r.Context()); cfgErr == nil && cfg.RefreshToken != "" && s.engine != nil {
+		s.engine.SetDriveAdapter(r.Context(), google.NewClient(google.Options{TokenProvider: s.oauth.TokenProvider}))
 	}
 	s.db.RecordAudit(r.Context(), "owner", sess.Username, "config.import", "export", "encrypted", "ok", map[string]any{"buckets": len(bundle.Buckets)})
 	writeAPIJSON(w, http.StatusOK, map[string]any{

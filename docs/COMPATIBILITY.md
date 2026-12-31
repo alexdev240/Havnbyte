@@ -38,5 +38,5 @@ Google OAuth apps left in **"Testing"** publishing status issue refresh tokens t
 | --- | --- | --- |
 | AWS SDK for Go v2 (`service/s3`) | Path-style (`UsePathStyle: true`), SigV4, region `us-east-1` | Automated tests (M0–M2) |
 | MinIO Go SDK (`minio-go/v7`) | `BucketLookupPath`, SigV4, region `us-east-1` | Automated tests (M0–M2) |
-| CubeCoders AMP | See [docs/AMP.md](AMP.md) — **Note:** AMP natively leans on virtual-hosted-style URLs (`bucket.endpoint`). Havnbyte supports both path-style (default) and virtual-hosted-style routing (via wildcard/SAN TLS cert + Host header). | `PENDING` live AMP validation |
+| CubeCoders AMP | See [docs/AMP.md](AMP.md) — **Note:** AMP natively leans on virtual-hosted-style URLs (`bucket.endpoint`). Havnbyte supports both path-style (default) and virtual-hosted-style routing (via wildcard/SAN TLS cert + Host header). | Manual backup and restore passed live with AMP 2.8.0.12, path-style. Schedules, retention and AMP 3 are `PENDING`. |
 | Coolify (DB & Instance Backups) | See [docs/COOLIFY.md](COOLIFY.md) — Supports `use_path_style_endpoint: true`; enter host without bucket name. | `PENDING` live Coolify validation |

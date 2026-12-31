@@ -1,6 +1,6 @@
 # Using Havnbyte with CubeCoders AMP
 
-> **Status:** `PENDING` live AMP validation (automated AWS SDK v2 and MinIO Go v7 checks pass).
+> **Status:** A manual backup and restore passed live with AMP 2.8.0.12 and path-style addressing. Scheduled backups, retention pruning, deletion from S3, virtual-hosted-style addressing and AMP 3 are `PENDING`. See [TESTING.md](../TESTING.md).
 
 ## 1. Create a Bucket and Scoped Key
 1. In Havnbyte, create a bucket named `amp`.
@@ -8,11 +8,20 @@
 3. Keep acknowledgement mode set to **Remote verification** (default). If AMP's client timeout triggers before a very large backup finishes verifying on Google Drive, review the tradeoff carefully before switching the bucket to local acknowledgement.
 
 ## 2. Configure AMP S3 Storage
-In AMP's backup configuration:
-- **Service URL / Endpoint:** `https://havnbyte.yourdomain.tld:9000` (include the scheme `https://`).
-- **Region:** `us-east-1`
-- **Bucket:** `amp`
-- **Access Key / Secret Key:** From step 1.
+Manage the instance, then open **Configuration → Backups → Cloud**:
+- **Use S3 Storage for Backups:** On.
+- **S3 Service URL:** `https://havnbyte.yourdomain.tld:9000`, or `http://<LAN IP>:9000` without TLS. Include the scheme.
+- **S3 Authentication Region:** `us-east-1`
+- **S3 Bucket Name:** `amp`
+- **Force Path Style:** On, unless you set up virtual-hosted-style below.
+- **S3 Access Key / S3 Secret Key:** From step 1.
+
+In the live test a manual backup stayed local until it was selected under **Backups** and sent with **Upload to S3**.
+
+### "Unable to upload backup to S3"
+AMP's panel can show this with "An unknown error occurred" when an upload takes longer than about 30 seconds, even though the upload succeeds. Havnbyte confirms a backup only after Google Drive has verified it, so larger backups take longer than that. Leave the page and open **Backups** again: a lit cloud icon means that AMP found the backup in S3. In Havnbyte, **Files** should show it as `Verified`.
+
+AMP leaves empty files out of its archives, so they do not come back after a restore.
 
 ### Addressing Style Note
 CubeCoders AMP has historically favored **virtual-hosted-style** URLs (`amp.havnbyte.yourdomain.tld:9000`). Havnbyte supports:

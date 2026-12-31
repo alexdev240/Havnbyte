@@ -1,6 +1,6 @@
 # Installing and Configuring Havnbyte
 
-> **Status note:** Automated tests and mocked Proxmox installer checks pass. Owner setup and Google Drive authorization passed live. The remaining Proxmox VE, AMP, Coolify, backup and restore, and 50 GB acceptance runs are `PENDING` — see [TESTING.md](../TESTING.md).
+> **Status note:** Automated tests and mocked Proxmox installer checks pass. Owner setup, Google Drive authorization, the installer, 5 GiB and 50 GiB interrupted backups and restores, a Coolify database restore, an AMP 2 backup and restore, and fresh-guest recovery passed live. AMP scheduled backups and retention, Coolify instance backup and local CA TLS are `PENDING` — see [TESTING.md](../TESTING.md).
 
 ## 1. Proxmox VE LXC Installation
 

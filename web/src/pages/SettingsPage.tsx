@@ -19,6 +19,10 @@ import { Badge, Button, Card, Input, Label, Select } from '@/components/ui';
 
 type Tab = 'connection' | 'network' | 'auth' | 'ops' | 'recovery' | 'system';
 
+function oauthResult(): string | null {
+  return new URLSearchParams(window.location.search).get('oauth');
+}
+
 export function SettingsPage() {
   const [tab, setTab] = useState<Tab>('connection');
   const [settings, setSettings] = useState<SettingsData | null>(null);
@@ -27,8 +31,13 @@ export function SettingsPage() {
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [reports, setReports] = useState<ReportSchedule[]>([]);
   const [schedules, setSchedules] = useState<BandwidthSchedule[]>([]);
-  const [notice, setNotice] = useState('');
-  const [errMsg, setErrMsg] = useState('');
+  // Google sends the browser back here with the authorization result in the query string.
+  const [notice, setNotice] = useState(() => (oauthResult() === 'connected' ? 'Google Drive connected.' : ''));
+  const [errMsg, setErrMsg] = useState(() =>
+    oauthResult() === 'error'
+      ? `Google authorization failed: ${new URLSearchParams(window.location.search).get('msg') || 'unknown error'}`
+      : '',
+  );
   const { mode, setMode } = useTheme();
 
   // Google OAuth form

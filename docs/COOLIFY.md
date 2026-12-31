@@ -1,6 +1,6 @@
 # Using Havnbyte with Coolify
 
-> **Status:** `PENDING` live Coolify database and instance backup validation.
+> **Status:** PostgreSQL backup and restore passed live with Coolify 4.7.13. Coolify instance backup and recovery are `PENDING`.
 
 ## 1. Create a Bucket and Scoped Key
 1. In Havnbyte, create a bucket named `coolify`.
@@ -13,6 +13,7 @@ Navigate to **Storage → New Storage**:
 - **Region:** `us-east-1`
 - **Use path-style URLs:** Enabled (`use_path_style_endpoint: true`).
 - **Access Key / Secret Key:** From step 1.
+- **Private network address:** Coolify refuses an endpoint on a LAN address until you add the Havnbyte host or IP under **Settings → Advanced → Allowed internal targets**.
 - If using Havnbyte's local private CA, ensure the Coolify server/worker container trusts `havnbyte-local-ca.crt` rather than disabling TLS verification.
 
 ## 3. Restoring Database & Instance Backups

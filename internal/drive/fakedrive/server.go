@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -183,6 +184,19 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	switch {
 	case p == "/drive/v3/about" && r.Method == http.MethodGet:
+		// Google answers 400 for an unknown field name, so a typo must fail here too.
+		if m := regexp.MustCompile(`storageQuota\(([^)]*)\)`).FindStringSubmatch(r.URL.Query().Get("fields")); m != nil {
+			for _, f := range strings.Split(m[1], ",") {
+				switch f {
+				case "limit", "usage", "usageInDrive", "usageInDriveTrash":
+				default:
+					writeJSON(w, http.StatusBadRequest, map[string]any{
+						"error": map[string]any{"code": 400, "message": "Invalid field selection " + f},
+					})
+					return
+				}
+			}
+		}
 		s.handleAbout(w)
 	case p == "/upload/drive/v3/files" && r.Method == http.MethodPost && r.URL.Query().Get("uploadType") == "resumable":
 		s.handleInitResumable(w, r)
@@ -233,10 +247,10 @@ func (s *Server) handleAbout(w http.ResponseWriter) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]string{"emailAddress": email},
 		"storageQuota": map[string]string{
-			"limit":        strconv.FormatInt(limit, 10),
-			"usage":        strconv.FormatInt(used, 10),
-			"usageInDrive": strconv.FormatInt(inDrive, 10),
-			"usageInTrash": strconv.FormatInt(inTrash, 10),
+			"limit":             strconv.FormatInt(limit, 10),
+			"usage":             strconv.FormatInt(used, 10),
+			"usageInDrive":      strconv.FormatInt(inDrive, 10),
+			"usageInDriveTrash": strconv.FormatInt(inTrash, 10),
 		},
 	})
 }
