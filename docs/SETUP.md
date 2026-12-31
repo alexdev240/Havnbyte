@@ -1,6 +1,6 @@
 # Installing and Configuring Havnbyte
 
-> **Status note:** Automated tests and mocked Proxmox installer checks pass. Live Proxmox VE, personal Google Drive OAuth, AMP, Coolify, and 50 GB acceptance runs remain `PENDING` — see [TESTING.md](../TESTING.md).
+> **Status note:** Automated tests and mocked Proxmox installer checks pass. Owner setup and Google Drive authorization passed live. The remaining Proxmox VE, AMP, Coolify, backup and restore, and 50 GB acceptance runs are `PENDING` — see [TESTING.md](../TESTING.md).
 
 ## 1. Proxmox VE LXC Installation
 
@@ -55,6 +55,14 @@ Under **Settings → Network & TLS**, generate a local private ECDSA P-256 Root 
 1. In Google Cloud Console, create a personal project, enable the **Google Drive API**, and create an **OAuth 2.0 Web Application** client.
 2. Add your exact authorized redirect URI (example: `https://havnbyte.yourdomain.tld:8080/api/auth/google/callback`).
    - **Important:** Google rejects raw private LAN IPs (`192.168.x.x`) and `.local` hostnames. A `localhost` redirect points back to your browser's PC, not the LXC. Use a registered hostname under a domain you own with local DNS pointing to the LXC and trusted HTTPS — no public port forwarding is required.
+   - **If you open the dashboard by LAN IP** (`http://<container-ip>:8080`), **Settings → Connection** warns you before authorization and shows both working options. A reverse proxy with a trusted certificate also works: use its public hostname in the callback, for example `https://backup.example.com/api/auth/google/callback`.
+   - **Without a hostname**, forward a port through the Proxmox host. Run this on the computer with your browser and keep it open until Drive is connected:
+
+     ```sh
+     ssh -N -L 8080:<container-ip>:8080 root@<proxmox-host>
+     ```
+
+     Open `http://localhost:8080`, sign in, and register and save `http://localhost:8080/api/auth/google/callback`. The tunnel is needed again only when you re-authorize. If Havnbyte serves HTTPS, use `https://` in both addresses.
 3. Leave the scope limited strictly to `https://www.googleapis.com/auth/drive.file`.
 4. **Testing-mode warning:** Apps left in Google's "Testing" status issue refresh tokens that expire after **7 days** for personal Gmail accounts. Publish your personal app to "In production" for long-lived offline access.
 5. Enter the Client ID, Client Secret, and Redirect URI under **Settings → Connection**, validate, and click **Authorize Google Drive**.

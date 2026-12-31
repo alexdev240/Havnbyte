@@ -9,7 +9,10 @@
 ### Google Drive callback rejected (`redirect_uri_mismatch` or invalid URI)
 - Google OAuth Web clients reject raw private IP addresses (`192.168.x.x`) and `.local` hostnames.
 - `localhost` redirects back to the browser machine, not the LXC.
-- Use a registered HTTPS hostname under a domain you own with local DNS pointing to the LXC LAN IP.
+- Use a registered HTTPS hostname under a domain you own with local DNS pointing to the LXC LAN IP, or localhost through the SSH port forward described in [SETUP.md](SETUP.md#4-personal-google-drive-oauth-drivefile-only).
+- Plain `http://` works only for localhost. Havnbyte refuses other `http://` callbacks because Google does.
+- `redirect_uri_mismatch` means the callback in Google Cloud differs from the saved one. Copy the exact callback shown under **Settings → Connection**, including scheme and port.
+- **Authorize Google Drive** stays disabled while the callback is invalid or has unsaved changes.
 
 ### Google Drive disconnects after 7 days
 - Your Google Cloud OAuth consent screen is still in **Testing** mode. Publish it to **In production** (you can continue using it privately for your own account) and re-authorize under **Settings → Connection**.

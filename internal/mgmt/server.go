@@ -884,6 +884,7 @@ func (s *Server) handleSaveGoogleOAuth(w http.ResponseWriter, r *http.Request, s
 	if body.ConnectedAt == nil {
 		body.ConnectedAt = existing.ConnectedAt
 	}
+	body.RedirectURI = strings.TrimSpace(body.RedirectURI)
 	warnings, valid := ValidateLANRedirectURI(body.RedirectURI)
 	if !valid {
 		writeAPIJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "valid": false, "warnings": warnings, "error": warnings[0]})
