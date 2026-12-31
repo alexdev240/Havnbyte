@@ -17,8 +17,10 @@ const (
 	DriveFileScope = "https://www.googleapis.com/auth/drive.file"
 	// ResumableChunkAlign is Google Drive's required chunk alignment (256 KiB).
 	ResumableChunkAlign = 256 * 1024
-	// DefaultChunkSize is the default resumable upload chunk size (8 MiB, 32 * 256 KiB).
-	DefaultChunkSize = 8 * 1024 * 1024
+	// DefaultChunkSize is the default resumable upload chunk size (32 MiB, 128 * 256 KiB).
+	// Drive confirms each chunk before the next one starts, so small chunks waste time. Live uploads
+	// averaged 10.5 MB/s with 8 MiB and 17 MB/s with 32 MiB; larger ones were erratic.
+	DefaultChunkSize = 32 * 1024 * 1024
 	// ManifestFileName is stored inside the managed root for lossless exact-key recovery.
 	ManifestFileName = ".havnbyte-manifest.json"
 	// AppPropSchemaVersion identifies the Havnbyte metadata schema in Drive appProperties.
