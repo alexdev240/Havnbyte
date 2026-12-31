@@ -43,6 +43,7 @@ const authorize = () => screen.getByRole('button', { name: 'Authorize Google Dri
 describe('Google callback guidance', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    window.history.replaceState(null, '', '/');
   });
 
   it('warns and blocks authorization for a LAN IP callback, then offers localhost', async () => {
@@ -70,6 +71,20 @@ describe('Google callback guidance', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     },
   );
+});
+
+describe('Google authorization result', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('shows why authorization failed', async () => {
+    window.history.replaceState(null, '', '/settings?oauth=error&msg=invalid+or+expired+OAuth+state');
+    stubServer(`https://backup.example.com${PATH}`);
+    renderSettings();
+    expect(await screen.findByText('Google authorization failed: invalid or expired OAuth state')).toBeInTheDocument();
+  });
 });
 
 describe('buildTunnelGuide', () => {

@@ -68,7 +68,7 @@ func (c *Client) authHeader(ctx context.Context, req *http.Request) error {
 }
 
 func (c *Client) GetQuota(ctx context.Context) (*drive.Quota, error) {
-	u := c.baseURL + "/drive/v3/about?fields=user(emailAddress),storageQuota(limit,usage,usageInDrive,usageInTrash)"
+	u := c.baseURL + "/drive/v3/about?fields=user(emailAddress),storageQuota(limit,usage,usageInDrive,usageInDriveTrash)"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -92,7 +92,7 @@ func (c *Client) GetQuota(ctx context.Context) (*drive.Quota, error) {
 			Limit        string `json:"limit"`
 			Usage        string `json:"usage"`
 			UsageInDrive string `json:"usageInDrive"`
-			UsageInTrash string `json:"usageInTrash"`
+			UsageInTrash string `json:"usageInDriveTrash"`
 		} `json:"storageQuota"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
